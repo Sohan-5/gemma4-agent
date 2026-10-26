@@ -6,6 +6,14 @@ re-checked.
 
 Target: the $10,000 small-model prize (Gemma 4 E4B) plus a paper-track paper.
 
+> **CORRECTION (Oct 26).** An earlier version of this file claimed that scaffold changes
+> produced "zero task-level variation" and treated v6 and v7 as clean negative results.
+> Run v9 - an identical repeat of v8 - shows that claim was wrong. The noise floor on
+> 32 tasks is large enough that none of the scaffold comparisons could have detected a
+> realistic effect. The runs are still reported below, but they should be read as
+> "no effect detectable at this sample size", not "no effect".
+
+
 ---
 
 ## 1. Offline `locate` benchmark (CPU only, no GPU quota)
@@ -181,6 +189,61 @@ capability gap rather than an instruction gap.
 `locate` is not currently justified for the submission on results. It is retained for now
 because dropping it is a one-line change we can make at any time, and because the
 ablation is a paper result.
+
+---
+
+### Runs v8 and v9 — the noise control (the result that reframes everything)
+
+v8 ran the fixed pipeline (SequentialAgent: find -> fix -> check). Traces confirm it
+really executed as three agents: finder 303 steps, fixer 149, checker 211 across 32
+tasks, 0 harness errors. v9 re-ran **the identical configuration**, same tasks, same
+seed-free sampling at temperature 0.2.
+
+| | v8 run 1 | v9 run 2 |
+| --- | --- | --- |
+| resolved | 3/32 | 4/32 |
+| patch touched gold file | 19 | 14 |
+| right place, wrong patch | 17 | 11 |
+| no patch | 4 | 10 |
+
+**Identical configs disagree on 3/32 tasks for `resolved`, 11/32 for
+`touched_gold_file`, and 17/32 for the failure band.** More than half the tasks land in
+a different failure category between two runs of the same thing.
+
+All five 32-task runs pooled:
+
+| run | resolved | gold-file | right place, wrong patch |
+| --- | --- | --- | --- |
+| v5 full | 3/32 | 21 | 19 |
+| v6 full+repro | 3/32 | 18 | 16 |
+| v7 no_skill | 3/32 | 19 | 16 |
+| v8 pipeline r1 | 3/32 | 19 | 17 |
+| v9 pipeline r2 | 4/32 | 14 | 11 |
+| **mean (sd)** | **3.2 (0.45)** | **18.2 (2.59)** | **15.8 (2.95)** |
+
+Only 5 distinct tasks were ever resolved. Two solve every time (`requests_6644`,
+`rich_3006`), one solves 4/5 (`fastapi_14077`), and two solved exactly once each
+(`fastapi_11194`, `fastapi_13537`) - those two are coin flips, not capabilities.
+
+**Power.** At a ~10% resolve rate, the binomial SE on 32 tasks is 5.3 pp. A difference
+smaller than about 11 pp - roughly 3.4 tasks - cannot be told from noise. Every scaffold
+change we tested plausibly moves the score by less than that. At 129 tasks the SE falls
+to 2.6 pp, still large relative to the effects we are chasing.
+
+**What this invalidates.** The earlier reading that v5-v8 "all give exactly 3/32, so
+scaffolding does not matter" was over-confident. The correct statement is that four
+scaffold variants and one exact repeat all fall inside a band we cannot resolve at
+n=32. The apparent stability of the resolved set across v5-v7 was luck: v9 shows the
+set moves on its own.
+
+**What it does not invalidate.** The direction of the failure decomposition is stable -
+right-place-wrong-patch is the largest band in all five runs (11 to 19 of 32), and the
+agent reaches the gold file far more often than it fixes it. That the bottleneck is
+patch quality rather than search survives the noise; the precise share does not.
+
+**Method consequence.** Any future comparison needs either all 129 tasks, several
+repeats per arm, or both. Single 32-task runs can only detect very large effects, and we
+should stop drawing conclusions from them.
 
 ---
 
