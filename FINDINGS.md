@@ -102,6 +102,41 @@ roughly 3x headroom is idle.
 `locate`, the prompt, or the budgets without an ablation. The `no_skill` arm on the same
 32 tasks is the experiment that answers it.
 
+### Run v6 — 32 tasks, condition `full`, reproduce-first prompt (NEGATIVE RESULT)
+
+Added a REPRODUCE step: write `/tmp/repro.py`, run it, and see it fail before editing;
+re-run it after editing. Budgets raised to 6 min / 60 calls so the cap would not bind.
+Same 32 tasks as v5, so the comparison is paired.
+
+| metric | v5 baseline | v6 reproduce-first |
+| --- | --- | --- |
+| resolved | 3/32 (9.4%) | 3/32 (9.4%) |
+| patch touched gold file | 21 | 18 |
+| right place, wrong patch | 19 | 16 |
+| wrong place | 7 | 9 |
+| no patch | 3 | 4 |
+| tool calls (median / max) | 12 / 41 | 13 / 28 |
+
+Paired McNemar on resolved: **0 gained, 0 lost, p = 1.000**. Not merely the same count -
+the *same three tasks* resolved in both runs. Nothing moved.
+
+**The agent complied.** 32/32 traces write `/tmp/repro.py` and mention the repro;
+`write_file` calls rose from 1 (v5) to 27 (v6). So this is not an instruction-following
+failure like v3; reproduce-first simply does not help E4B on these tasks.
+
+Note the median tool calls barely moved (12 -> 13) while max fell (41 -> 28): the agent
+wrote a repro but did not iterate on it much.
+
+**Read across v5 and v6:** two substantive prompt changes (file-first retrieval, then
+reproduce-first) left the resolved count at exactly 3/32. Prompt engineering looks
+saturated for E4B on this harness. That shifts weight toward changing the scaffold
+(fixed pipeline) or the model (LoRA) rather than the instructions.
+
+Caveat: 32 tasks and 3 resolved is a small base. A change worth less than ~3 tasks could
+not be detected here. Absence of a detectable effect is not proof of no effect.
+
+---
+
 ---
 
 ## 3. Embeddings: measured here, not inherited
