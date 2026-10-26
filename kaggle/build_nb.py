@@ -1,0 +1,242 @@
+"""Regenerate kaggle/gemma4-agent-dev-eval.ipynb from the files in submission/.
+Run from the project root: python kaggle/build_nb.py  (needs: pip install nbformat)"""
+import nbformat as nbf, pathlib
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sub = ROOT / 'submission'
+nb = nbf.v4.new_notebook()
+C = []
+md = lambda s: C.append(nbf.v4.new_markdown_cell(s))
+code = lambda s: C.append(nbf.v4.new_code_cell(s))
+
+md("""# Gemma 4 agent: dev evaluation and experiments
+
+Runs our agent on a subset of the 129 public tasks and saves per-task results for both tracks.
+
+**Before running:** attach the competition data, the `gemma-4-developer-agent-wheelhouse` dataset and the Gemma 4 model you pick (same inputs as the official *Getting Started* notebook). Accelerator: **GPU L4 x4**. Internet: **off**.
+
+**Cost:** L4 x4 uses quota at 2x. E4B is fast: expect roughly 1 hour of wall time for 32 tasks, so about 2 hours of quota (31B is 2 to 3 times slower). Start with `N_TASKS = 4` to check everything works.""")
+
+md("## 1. Settings: change these per experiment")
+code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
+CONDITION  = 'full'      # 'full' = locate skill + graph tool | 'no_skill' | 'no_graph' | 'bare' (neither)
+N_TASKS    = 32          # 4 for a smoke test, 32 for a real experiment, 129 for everything
+CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}_n{N_TASKS}'
+print(RUN_NAME)""")
+
+md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
+code("import os\nfor d in ['prompts', 'configs', 'skills/locate/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
+for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py']:
+    code(f"%%writefile /kaggle/working/submission/{rel}\n" + (sub / rel).read_text())
+code('''use_skill = CONDITION in ('full', 'no_graph')
+use_graph = CONDITION in ('full', 'no_skill')
+tools = ['run_command', 'read_file', 'edit_file', 'write_file'] + (['get_code_neighbors'] if use_graph else []) + ['get_status', 'submit_patch']
+agent_yaml = f"""name: swe_coder
+model: {MODEL_NAME}
+description: Autonomous software engineer that localizes, fixes and verifies a single repository issue.
+instruction: !include prompts/system.md
+generate_content_config: !include configs/sampling.yaml
+""" + ("skills:\\n  - skills/locate\\n" if use_skill else "") + "tools:\\n" + "".join(f"  - {t}\\n" for t in tools)
+open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
+
+# Keep the prompt consistent with the tools the agent actually has.
+p = '/kaggle/working/submission/prompts/system.md'
+txt = open(p).read()
+if not use_graph:
+    txt = txt.replace(' To see who calls a function, use `get_code_neighbors` with its dotted name.', '')
+if not use_skill:
+    txt = txt.replace(
+        'Otherwise call the `locate` skill exactly like this, putting identifiers and error text from the issue in the query:',
+        'Otherwise search for identifiers and error text from the issue: `grep -rln "<identifier>" --include=*.py . | grep -v /tests/ | head -10`.')
+    # drop the two continuation lines that carry the run_skill_script example
+    txt = chr(10).join(l for l in txt.splitlines()
+                       if 'run_skill_script(' not in l and 'Top files' not in l)
+    import shutil; shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
+open(p, 'w').write(txt)
+print(agent_yaml); print(txt)''')
+
+md("## 3. Install the harness (from the official starter)")
+code('''import glob, importlib, logging, shutil, subprocess, sys, re, json, time
+from pathlib import Path
+os.environ.update({
+    'TRANSFORMERS_NO_TF': '1', 'TRANSFORMERS_NO_FLAX': '1', 'TRANSFORMERS_OFFLINE': '1',
+    'VLLM_NO_USAGE_STATS': '1', 'VLLM_WORKER_MULTIPROC_METHOD': 'spawn',
+    'VLLM_ENGINE_READY_TIMEOUT_S': '1200', 'VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS': '1',
+    'NCCL_DEBUG': 'WARN', 'LITELLM_LOCAL_MODEL_COST_MAP': 'True', 'LITELLM_TELEMETRY': 'False',
+    'LITELLM_LOG': 'WARNING', 'PYTORCH_CUDA_ALLOC_CONF': 'expandable_segments:True',
+    'OTEL_SDK_DISABLED': 'true', 'OTEL_PYTHON_DISABLED': 'true'})
+os.environ.setdefault('OPENAI_API_KEY', 'EMPTY'); os.environ.setdefault('LOCAL_API_KEY', 'EMPTY')
+
+def quiet():
+    for name in ('LiteLLM', 'LiteLLM Router', 'LiteLLM Proxy', 'litellm', 'httpx', 'httpcore',
+                 'openai', 'urllib3', 'opentelemetry', 'opentelemetry.context'):
+        lg = logging.getLogger(name); lg.setLevel(logging.WARNING)
+        if 'litellm' in name.lower():
+            lg.propagate = False; lg.handlers.clear()
+quiet()
+
+WHEELHOUSE_DIR = Path('/kaggle/input/datasets/metric/gemma-4-developer-agent-wheelhouse')
+for pat in ('/usr/local/lib/python*/dist-packages/*cutlass*.pth', '/usr/local/lib/python*/site-packages/*cutlass*.pth'):
+    for pth in glob.glob(pat):
+        try: os.unlink(pth)
+        except OSError: pass
+tmp_whl = Path('/tmp/wheelhouse'); tmp_whl.mkdir(parents=True, exist_ok=True)
+for w in WHEELHOUSE_DIR.glob('*.whl'):
+    if 'cutlass' in w.name.lower(): continue
+    name = w.name.replace('cu128', '+cu128') if ('cu128' in w.name and '+' not in w.name) else w.name
+    t = tmp_whl / name
+    if not t.exists():
+        try: os.symlink(w, t)
+        except OSError: shutil.copyfile(w, t)
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', '--force-reinstall',
+                *sorted(str(w) for w in tmp_whl.glob('*.whl'))], check=True)
+importlib.invalidate_caches(); quiet()
+print('Harness installed.')''')
+
+md("## 4. Pick tasks\nA fixed, repo-balanced subset, so every experiment uses the same tasks. That makes paired comparisons possible.")
+code('''from swegemma.models import load_tasks
+DATA_DIR = Path('/kaggle/input/competitions/gemma-4-developer-agent')
+WORKING_DIR = Path('/kaggle/working')
+TASKS_PATH = DATA_DIR / 'tasks.jsonl'
+all_tasks = load_tasks(TASKS_PATH)
+
+# Round-robin across repos in a fixed order, so the first N always means the same tasks.
+by_repo = {}
+for t in sorted(all_tasks, key=lambda t: t.instance_id):
+    by_repo.setdefault(t.repo, []).append(t)
+ordered, i = [], 0
+while len(ordered) < len(all_tasks):
+    for repo in sorted(by_repo):
+        if i < len(by_repo[repo]):
+            ordered.append(by_repo[repo][i])
+    i += 1
+TASKS = ordered[:N_TASKS]
+print(f'{len(TASKS)} tasks:', [t.instance_id for t in TASKS])''')
+
+md("## 5. Start the model server (takes a few minutes)")
+code('''import litellm, torch
+from adk_submission import VllmConfig, VllmServer, discover_adapters
+from adk_submission.discovery import discover_declared_models
+from swegemma.config import ALLOWED_ADAPTER_EXTENSIONS
+litellm.drop_params = True
+AGENT_DIR = WORKING_DIR / 'submission'
+declared = discover_declared_models(AGENT_DIR)
+assert set(declared) == {MODEL_NAME}, declared
+MODEL_PATH = Path(f'/kaggle/input/models/google/gemma-4/other/{MODEL_NAME}/2')
+assert MODEL_PATH.exists(), f'Attach the model input: {MODEL_PATH}'
+adapters = discover_adapters(str(AGENT_DIR), adapter_extensions=ALLOWED_ADAPTER_EXTENSIONS)
+adapter_map = getattr(adapters, 'adapters', None) or {}
+ranks = [r for a in adapter_map.values() if (r := getattr(a, 'rank', None))]
+gpus = torch.cuda.device_count()
+extra = {'gemma-4-12b-it-qat-w4a16-ct': ('--hf-overrides', '{"architectures": ["Gemma4ForCausalLM"], "model_type": "gemma4"}')}
+cfg = VllmConfig(model=str(MODEL_PATH), port=8000, host='127.0.0.1', tool_call_parser='gemma4',
+    reasoning_parser='gemma4', max_model_len=32768,
+    dtype='bfloat16' if torch.cuda.is_bf16_supported() else 'auto', gpu_memory_utilization=0.90,
+    enable_auto_tool_choice=True, enable_lora=bool(adapter_map), max_loras=max(1, len(adapter_map)),
+    max_lora_rank=max(ranks) if ranks else 128, scheduler_reserve_full_isl=False,
+    tensor_parallel_size=4 if gpus >= 4 else (2 if gpus >= 2 else 1), startup_timeout=1200,
+    extra_args=extra.get(MODEL_NAME, ()))
+server = VllmServer(cfg, adapter_manifest=adapters)
+server.start()
+models = server.create_model_registry(aliases=[MODEL_NAME], model_prefix='openai/',
+                                      api_key=os.environ['LOCAL_API_KEY'])
+print('Server up:', server.base_url)''')
+
+md("## 6. Run the agent on the tasks")
+code('''import asyncio, threading, yaml, pandas as pd
+from concurrent.futures import ThreadPoolExecutor
+from google.adk.agents.context_cache_config import ContextCacheConfig
+from google.adk.apps._configs import EventsCompactionConfig
+from swegemma.config import EvalConfig, build_submission_limits
+from swegemma.evaluate import Evaluator
+
+ev = yaml.safe_load(open(AGENT_DIR / 'eval_config.yaml'))['evaluation']
+RESULTS_DIR = WORKING_DIR / 'results' / RUN_NAME
+limits, gen_constraints = build_submission_limits()
+eval_config = EvalConfig(
+    tasks_path=TASKS_PATH, snapshots_dir=DATA_DIR / 'snapshots', results_dir=RESULTS_DIR,
+    submission_dir=AGENT_DIR, models=models, sandbox='subprocess',
+    timeout_seconds=int(ev.get('timeout_seconds', 300)), verification_timeout_seconds=300,
+    max_time_minutes=float(ev.get('max_time_minutes', 60)), max_tool_calls=int(ev.get('max_tool_calls', 100)),
+    max_turns=ev.get('max_turns'), limits=limits, generation_constraints=gen_constraints,
+    adapter_manifest=adapters,
+    context_cache_config=ContextCacheConfig(min_tokens=2048, ttl_seconds=1800, cache_intervals=10),
+    events_compaction_config=EventsCompactionConfig(compaction_interval=15, overlap_size=2,
+                                                    token_threshold=14336, event_retention_size=5),
+    graph_dir=str(DATA_DIR / 'graphs'), embeddings_dir=str(DATA_DIR / 'embeddings'),
+    wheels_dir=DATA_DIR / 'wheels', verbose=False)
+evaluator = Evaluator(eval_config)
+
+DIFF_FILES = re.compile(r'^\\+\\+\\+ b/(\\S+)', re.M)
+def gold_files(task):
+    return sorted(set(DIFF_FILES.findall(getattr(task, 'patch', '') or '')))
+
+rows, lock = [], threading.Lock()
+def run_one(idx, task):
+    t0 = time.time()
+    try:
+        r = asyncio.run(evaluator.evaluate_task(task=task, task_index=idx, total_tasks=len(TASKS)))
+        patch = (r.agent_patch or '').strip()
+        row = dict(id=task.instance_id, repo=task.repo, resolved=bool(r.resolved),
+                   tool_calls=r.tool_calls, seconds=round(r.duration_seconds, 1),
+                   patch_chars=len(patch), patched_files=sorted(set(DIFF_FILES.findall(patch))),
+                   gold_files=gold_files(task), error=None)
+    except Exception as e:
+        row = dict(id=task.instance_id, repo=task.repo, resolved=False, tool_calls=None,
+                   seconds=round(time.time() - t0, 1), patch_chars=0, patched_files=[],
+                   gold_files=gold_files(task), error=repr(e)[:300])
+    row['touched_gold_file'] = bool(set(row['patched_files']) & set(row['gold_files']))
+    with lock:
+        rows.append(row)
+        print(f"[{len(rows)}/{len(TASKS)}] {row['id']}: resolved={row['resolved']} "
+              f"tools={row['tool_calls']} {row['seconds']}s {row['error'] or ''}")
+
+t_start = time.time()
+with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+    list(pool.map(lambda a: run_one(*a), enumerate(TASKS, 1)))
+print(f'Done in {(time.time() - t_start) / 60:.1f} min')''')
+
+md("## 7. Results\nThe CSV in the Output tab is what we compare across experiments.")
+code('''df = pd.DataFrame(rows).sort_values('id')
+df['model'], df['condition'] = MODEL_NAME, CONDITION
+
+# Did the agent actually call the locate skill? Read it back from the traces.
+def skill_calls(task_id):
+    f = RESULTS_DIR / 'traces' / f'trace_{task_id}.json'
+    if not f.exists():
+        return -1          # -1 = unknown, so it is never confused with a real zero
+    return json.loads(f.read_text()).__str__().count('run_skill_script')
+df['skill_calls'] = df['id'].map(skill_calls)
+
+# Failure decomposition: where do we actually lose tasks?
+def band(r):
+    if r.resolved:                       return 'resolved'
+    if r.error:                          return 'harness_error'
+    if r.patch_chars == 0:               return 'no_patch'
+    if not r.touched_gold_file:          return 'wrong_place'
+    return 'right_place_wrong_patch'
+df['band'] = df.apply(band, axis=1)
+
+df.to_csv(WORKING_DIR / f'results_{RUN_NAME}.csv', index=False)
+print(f"Resolved:                {df.resolved.sum()}/{len(df)} = {df.resolved.mean():.1%}")
+print(f"Patch touched gold file: {df.touched_gold_file.mean():.1%}")
+print(f"Called the locate skill: {(df.skill_calls > 0).sum()}/{len(df)}  (-1 means no trace found)")
+print(f"Budget: tool_calls median {df.tool_calls.median():.0f}, seconds median {df.seconds.median():.0f}")
+print()
+print("Failure decomposition:")
+print(df.band.value_counts().to_string())
+print()
+print(df.groupby('repo').resolved.agg(['sum', 'count']))
+df[['id', 'band', 'resolved', 'touched_gold_file', 'skill_calls', 'tool_calls', 'seconds', 'error']]''')
+
+md("## 8. Package submission.zip\nDownload it from the Output tab and upload it on the competition's *Submit Predictions* page.")
+code('''from adk_submission import validate_directory
+validate_directory(AGENT_DIR, limits=limits)
+zip_path = shutil.make_archive(str(WORKING_DIR / 'submission'), 'zip', root_dir=AGENT_DIR)
+print('Created', zip_path)
+server.stop()''')
+
+nb.cells = C
+nb.metadata = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}}
+nbf.write(nb, ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb')
+print(len(C), 'cells')

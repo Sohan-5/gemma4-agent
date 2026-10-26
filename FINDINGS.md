@@ -1,0 +1,155 @@
+# Gemma 4 Developer Agent — measured findings
+
+Running log of what we have **measured**, with method and caveats. Estimates are
+labelled as estimates. Nothing here is copied from other entrants without being
+re-checked.
+
+Target: the $10,000 small-model prize (Gemma 4 E4B) plus a paper-track paper.
+
+---
+
+## 1. Offline `locate` benchmark (CPU only, no GPU quota)
+
+Scored the `locate` skill against all 129 public dev tasks. Gold functions are derived
+from each reference patch by mapping diff hunk line numbers back to the enclosing
+definition with `ast`. Reproduce with `kaggle/locate_bench.py`.
+
+| level | hit@1 | hit@3 | hit@10 |
+| --- | --- | --- | --- |
+| file | 40.3% | 60.5% | 78.3% |
+| function | 26.4% | 40.3% | 58.1% |
+
+Per-repo function hit@3: requests 9/13, httpx 1/1, fastapi 25/67, rich 17/48.
+The skill was originally tuned on 3 `requests` issues and is strongest there; the two
+repos holding 89% of the dev set are its weakest. Small-sample tuning flattered it.
+
+**Query tuning is a dead end (negative result).** Five query styles (raw problem
+statement, first 600 chars, code identifiers only, code+prose, code weighted x3) all
+land within 4 points at hit@3. Paired McNemar vs raw: the best is code+head at
++5/-2 tasks, exact p = 0.45. An oracle picking the best style per task would still
+only reach 46.5% hit@3, and 38.0% of tasks are missed by every style at hit@10.
+The ceiling is in the ranking method, not the query. Reproduce with
+`kaggle/locate_queries.py`.
+
+**Where tasks are lost offline:** gold file in top 10 but gold function not, 20.2%;
+gold file not in top 10 at all, 21.7%; gold patch creates a brand-new file, 11 tasks
+(`locate` cannot rank what does not exist); problem statement names a `.py` path
+outright, 10.1%.
+
+**Bug found and fixed:** `locate`'s `SKIP_DIRS` excluded `docs_src/`, where 34 gold
+files across 15 dev tasks live (3 of them previously unwinnable). Google's own baseline
+prompt independently tells the agent to edit code under `docs_src/`.
+
+---
+
+## 2. Live runs on Kaggle (E4B, 4x L4)
+
+### Run v3 — 4 tasks, condition `full`
+
+Plumbing check. 4/4 produced a patch, 2/4 touched the gold file, 0 resolved, no errors.
+
+**The agent never called the `locate` skill — 0 invocations in all 4 traces.** It used
+`run_command` + grep instead. Cause: the harness advertises *declared tools only*, and
+our prompt described the skill in prose without naming the function or its arguments.
+
+Method note: the per-task `.log` files are 0 bytes; an early check over them proved
+nothing. The trace JSONs are the real evidence.
+
+### Run v5 — 32 tasks, condition `full`
+
+Fix: read the exact signature out of the `google-adk` wheel
+(`google/adk/tools/skill_toolset.py`) and put a literal call in the prompt:
+
+```
+run_skill_script(skill_name="locate", file_path="scripts/locate.py",
+                 positional_args=["<identifiers and error text>"])
+```
+
+Also verified from `swegemma/harness/agent_runner.py` that scripts execute inside the
+task container via `AdkSandboxCodeExecutor(sandbox=context.sandbox, ...)`, so
+`/workspace` is visible to the script.
+
+| metric | value |
+| --- | --- |
+| skill invoked | **32/32 tasks** (20 called it 3x, 11 once, 1 seven times) |
+| resolved | 3/32 = 9.4% |
+| patch touched gold file | 21/32 = 65.6% |
+| harness errors | 0 |
+| tool calls | median 12, max 41 (cap 45) |
+| seconds | median 102, max 212 (cap 300) |
+
+Per repo (resolved / gold-file): rich 1/7 of 11, fastapi 1/5 of 10, requests 1/8 of 10,
+httpx 0/1 of 1.
+
+**Failure decomposition — the main result so far:**
+
+| band | count | share |
+| --- | --- | --- |
+| right place, wrong patch | 19 | **59.4%** |
+| wrong place | 7 | 21.9% |
+| resolved | 3 | 9.4% |
+| no patch | 3 | 9.4% |
+
+**Finding the bug is not the bottleneck; fixing it is.** The agent reaches the correct
+file in two thirds of tasks and then writes a patch that fails. This contradicts the
+premise the project was built on ("search is the bottleneck for small models"), which
+was inherited from papers using different models and harnesses.
+
+Budget is heavily under-used: median 12 of 45 tool calls and 102 of 300 seconds, so
+roughly 3x headroom is idle.
+
+**Not yet attributable.** v5 ran one condition only. The 9.4% cannot be credited to
+`locate`, the prompt, or the budgets without an ablation. The `no_skill` arm on the same
+32 tasks is the experiment that answers it.
+
+---
+
+## 3. Embeddings: measured here, not inherited
+
+Sampled the real `.npz` files for fastapi, requests and rich.
+
+| repo | raw mean cosine | after soft-ZCA |
+| --- | --- | --- |
+| fastapi | 0.760 (p99 1.000) | 0.012 (p90 0.209) |
+| requests | 0.864 (p99 0.999) | 0.012 (p90 0.339) |
+| rich | 0.900 (p99 0.999) | 0.007 (p90 0.385) |
+
+The anisotropy claim is confirmed first-hand, but "broken" is the wrong word: the
+embeddings are **anisotropic and repairable**, not noise. Mean-centering alone drops
+mean cosine to 0.018-0.131; soft-ZCA whitening reaches 0.007-0.012, in about a second
+of CPU.
+
+The decisive reason to drop `search_similar_code` is different and model-independent:
+per `HARNESS_README.md` 6.3 the sandbox has no live embedding server, so the tool takes
+a *symbol name*, not free text. It cannot do issue-to-code search at all.
+
+Provenance: the original "embeddings are broken" claim came from other entrants' runs
+with larger models. We had not checked it ourselves.
+
+---
+
+## 4. Dataset facts (measured from `tasks.jsonl`)
+
+- 129 tasks: fastapi 67, rich 48, requests 13, **httpx 1**. Not balanced, so
+  repo-balanced round-robin subsets are not achievable.
+- `hints_text` is **empty in all 129 tasks**.
+- 0 of 129 gold patches touch test paths; 91 of 129 touch exactly one file.
+- Gold patches use `+++ b/path` headers with no `diff --git` lines.
+- `snapshots/` is 20.02 GiB of the 22.42 GB dataset. All 129 `base_commit`s resolve in
+  ordinary blobless GitHub clones totalling **124 MB** — 165x smaller, same file contents.
+
+---
+
+## 5. Open questions
+
+- Does `locate` beat the model's own grep? (`no_skill` vs `full`, same 32 tasks)
+- Does reproduce-then-verify shrink the 59.4% right-place-wrong-patch band?
+- Does repaired-embedding or graph expansion help the 21.7% wrong-place band? (parked)
+- Does submission scoring draw from the weekly GPU quota?
+- Are external training data and other models' trajectories allowed? (Rules tab)
+
+## Compute note
+
+Kaggle GPU quota is ~30 hours **per week, resetting weekly**, not a project total.
+L4x4 bills at 2x, so ~15 real L4 hours per week. A full 129-task E4B run is ~4-6
+quota-hours (estimate), so a complete 2x2 ablation fits inside one week.
