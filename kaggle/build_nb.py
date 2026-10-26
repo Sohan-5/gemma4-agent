@@ -18,42 +18,82 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
-CONDITION  = 'no_skill'  # 'full' = locate skill + graph tool | 'no_skill' | 'no_graph' | 'bare' (neither)
+CONDITION  = 'pipeline'  # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
 N_TASKS    = 32          # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}_n{N_TASKS}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
-code("import os\nfor d in ['prompts', 'configs', 'skills/locate/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
+code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
 for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py']:
     code(f"%%writefile /kaggle/working/submission/{rel}\n" + (sub / rel).read_text())
-code('''use_skill = CONDITION in ('full', 'no_graph')
-use_graph = CONDITION in ('full', 'no_skill')
-tools = ['run_command', 'read_file', 'edit_file', 'write_file'] + (['get_code_neighbors'] if use_graph else []) + ['get_status', 'submit_patch']
-agent_yaml = f"""name: swe_coder
-model: {MODEL_NAME}
-description: Autonomous software engineer that localizes, fixes and verifies a single repository issue.
-instruction: !include prompts/system.md
-generate_content_config: !include configs/sampling.yaml
-""" + ("skills:\\n  - skills/locate\\n" if use_skill else "") + "tools:\\n" + "".join(f"  - {t}\\n" for t in tools)
-open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
 
-# Keep the prompt consistent with the tools the agent actually has.
-p = '/kaggle/working/submission/prompts/system.md'
-txt = open(p).read()
-if not use_graph:
-    txt = txt.replace(' To see who calls a function, use `get_code_neighbors` with its dotted name.', '')
-if not use_skill:
-    txt = txt.replace(
-        'Otherwise call the `locate` skill exactly like this, putting identifiers and error text from the issue in the query:',
-        'Otherwise search for identifiers and error text from the issue: `grep -rln "<identifier>" --include=*.py . | grep -v /tests/ | head -10`.')
-    # drop the two continuation lines that carry the run_skill_script example
-    txt = chr(10).join(l for l in txt.splitlines()
-                       if 'run_skill_script(' not in l and 'Top files' not in l)
-    import shutil; shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
-open(p, 'w').write(txt)
-print(agent_yaml); print(txt)''')
+# Fixed-pipeline variant (CONDITION == 'pipeline'); written always, used only by that arm.
+var = ROOT / 'variants' / 'pipeline'
+for rel in ['prompts/find.md', 'prompts/fix.md', 'prompts/check.md',
+            'sub_agents/find.yaml', 'sub_agents/fix.yaml', 'sub_agents/check.yaml']:
+    code(f"%%writefile /kaggle/working/submission/{rel}\n" + (var / rel).read_text())
+code('''import os, shutil
+if CONDITION == 'pipeline':
+    # SequentialAgent: find (read-only) -> fix (clean context) -> check (test and submit).
+    agent_yaml = chr(10).join([
+        'name: swe_pipeline',
+        'agent_class: SequentialAgent',
+        'description: Locates the issue, fixes it, then verifies and submits.',
+        'sub_agents:',
+        '  - config_path: sub_agents/find.yaml',
+        '  - config_path: sub_agents/fix.yaml',
+        '  - config_path: sub_agents/check.yaml']) + chr(10)
+    open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
+    # every agent in a submission must declare the same base model
+    for f in ('find', 'fix', 'check'):
+        q = '/kaggle/working/submission/sub_agents/' + f + '.yaml'
+        y = open(q).read()
+        y = chr(10).join(('model: ' + MODEL_NAME if l.startswith('model:') else l)
+                         for l in y.splitlines()) + chr(10)
+        open(q, 'w').write(y)
+    txt = open('/kaggle/working/submission/prompts/find.md').read()
+else:
+    use_skill = CONDITION in ('full', 'no_graph')
+    use_graph = CONDITION in ('full', 'no_skill')
+    tools = (['run_command', 'read_file', 'edit_file', 'write_file']
+             + (['get_code_neighbors'] if use_graph else [])
+             + ['get_status', 'submit_patch'])
+    lines = ['name: swe_coder',
+             'model: ' + MODEL_NAME,
+             'description: Autonomous software engineer that localizes, fixes and verifies a single repository issue.',
+             'instruction: !include prompts/system.md',
+             'generate_content_config: !include configs/sampling.yaml']
+    if use_skill:
+        lines += ['skills:', '  - skills/locate']
+    lines += ['tools:'] + ['  - ' + t for t in tools]
+    agent_yaml = chr(10).join(lines) + chr(10)
+    open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
+
+    # the pipeline's files must not ship in a single-agent arm
+    shutil.rmtree('/kaggle/working/submission/sub_agents', ignore_errors=True)
+    for extra in ('find.md', 'fix.md', 'check.md'):
+        try:
+            os.remove('/kaggle/working/submission/prompts/' + extra)
+        except OSError:
+            pass
+
+    # Keep the prompt consistent with the tools the agent actually has.
+    p = '/kaggle/working/submission/prompts/system.md'
+    txt = open(p).read()
+    if not use_graph:
+        txt = txt.replace(' To see who calls a function, use `get_code_neighbors` with its dotted name.', '')
+    if not use_skill:
+        txt = txt.replace(
+            'Otherwise call the `locate` skill exactly like this, putting identifiers and error text from the issue in the query:',
+            'Otherwise search for identifiers and error text from the issue: `grep -rln "<identifier>" --include=*.py . | grep -v /tests/ | head -10`.')
+        txt = chr(10).join(l for l in txt.splitlines()
+                           if 'run_skill_script(' not in l and 'Top files' not in l)
+        shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
+    open(p, 'w').write(txt)
+print(agent_yaml)
+print(txt)''')
 
 md("## 3. Install the harness (from the official starter)")
 code('''import glob, importlib, logging, shutil, subprocess, sys, re, json, time
