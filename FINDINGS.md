@@ -137,6 +137,53 @@ not be detected here. Absence of a detectable effect is not proof of no effect.
 
 ---
 
+### Run v7 — 32 tasks, condition `no_skill` (NEGATIVE RESULT)
+
+Same prompt as v6, same 32 tasks, `locate` removed (step 1 falls back to `grep -rln`).
+Confirmed in the traces: 0/32 skill invocations in v7 vs 32/32 in v6.
+
+| | v5 full | v6 full + repro | v7 no_skill + repro |
+| --- | --- | --- | --- |
+| resolved | 3/32 | 3/32 | 3/32 |
+| patch touched gold file | 21 | 18 | 19 |
+| right place, wrong patch | 19 | 16 | 16 |
+| wrong place | 7 | 9 | 11 |
+| no patch | 3 | 4 | 2 |
+| tool calls (median) | 12 | 14 | 12 |
+| locate invoked | 32/32 | 32/32 | **0/32** |
+
+Paired McNemar, full vs no_skill: resolved +0/-0 (p = 1.000); touched_gold_file
++4/-3, net +1 (p = 1.000). **Removing `locate` entirely has no measurable effect.**
+The model's own `grep` is as good as our BM25 localizer on this task set.
+
+### The invariant result
+
+Across all three runs - two different prompts, with and without `locate`, and two
+budget settings - **exactly the same three tasks resolve**: `fastapi_14077`,
+`requests_6644`, `rich_3006`. No other task resolved in any run. 15 of 32 tasks reach
+the gold file in all three runs.
+
+So for E4B on this harness, scaffold-level changes (prompt wording, tool availability,
+budgets) produced **zero task-level variation**. The set of solvable tasks appears fixed
+by model capability, not by how we instruct or equip the agent.
+
+Caveats: sampling is near-deterministic at temperature 0.2, and we have not yet measured
+run-to-run noise by repeating one configuration twice - that is the missing control.
+With 3 resolved out of 32, an effect smaller than ~3 tasks is undetectable here.
+
+**Implication for strategy.** Three of the five ranked levers are now measured and none
+moved the score: sharpen locate (lever 5), reproduce-first (lever 3), and the retrieval
+tool itself. What remains untested is structural: the fixed pipeline (lever 1, drafted in
+`variants/pipeline/`) and the LoRA (lever 2). On this evidence the LoRA is the stronger
+bet, because the failures are patch-quality failures in the right file, which is a
+capability gap rather than an instruction gap.
+
+`locate` is not currently justified for the submission on results. It is retained for now
+because dropping it is a one-line change we can make at any time, and because the
+ablation is a paper result.
+
+---
+
 ---
 
 ## 3. Embeddings: measured here, not inherited
