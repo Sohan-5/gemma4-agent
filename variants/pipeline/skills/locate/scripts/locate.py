@@ -1,0 +1,163 @@
+"""Rank the functions and classes most likely to need changing for an issue.
+
+Usage:
+    python3 locate.py "<keywords, identifiers or an error message from the issue>" [--root /workspace] [--top 12]
+
+Pure standard library, so it runs in any sandbox. It parses every non-test .py
+file with `ast`, builds one search document per function/class (its name counts
+triple, plus its path, docstring, identifiers and string literals), and ranks
+them with BM25. Exact phrases from the query (e.g. an error message) that appear
+in a definition get a large bonus. Output is short enough for a small model.
+"""
+import argparse
+import ast
+import math
+import os
+import re
+import sys
+from collections import Counter
+
+SKIP_DIRS = {
+    ".git", "__pycache__", "node_modules", "venv", ".venv", "env", "build", "dist",
+    "site-packages", ".tox", ".mypy_cache", ".pytest_cache", "docs",
+    "examples", "benchmarks", "tests", "test", "testing",
+    # NOT docs_src: fastapi's gold patches live there (34 gold files / 15 dev tasks).
+}
+STOP = set("""a an and are as at be been but by can could do does for from had has have how i if in
+into is it its may me might my no not of on or our should so some than that the their them then
+there these they this to too use used using was we were what when where which while who will with
+would you your get set new none true false self cls def return import call called calls when also
+just like want expected actual instead error issue bug fix should would""".split())
+
+TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def tokens(text):
+    out = []
+    for raw in TOKEN_RE.findall(text):
+        low = raw.lower()
+        parts = [p for chunk in raw.split("_") for p in CAMEL_RE.split(chunk) if p]
+        if len(low) > 2 and low not in STOP:
+            out.append(low)
+        if len(parts) > 1:
+            out.extend(p.lower() for p in parts if len(p) > 2 and p.lower() not in STOP)
+    return out
+
+
+def module_name(rel_path):
+    mod = rel_path[:-3].replace(os.sep, ".")
+    if mod.startswith("src."):
+        mod = mod[4:]
+    return mod[:-9] if mod.endswith(".__init__") else mod
+
+
+def iter_defs(tree):
+    """Yield (qualified_name, node) for every function and class, nested ones included."""
+    stack = [(tree, "")]
+    while stack:
+        node, prefix = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                q = f"{prefix}.{child.name}" if prefix else child.name
+                yield q, child
+                stack.append((child, q))
+            elif not isinstance(child, (ast.Lambda,)):
+                stack.append((child, prefix))
+
+
+def build_docs(root):
+    docs = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        for fn in filenames:
+            if not fn.endswith(".py") or fn.startswith("test_") or fn.endswith("_test.py") or fn == "conftest.py":
+                continue
+            path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, root)
+            try:
+                src = open(path, encoding="utf-8", errors="replace").read()
+                tree = ast.parse(src)
+            except (SyntaxError, ValueError, OSError):
+                continue
+            lines = src.splitlines()
+            mod = module_name(rel)
+            for qual, node in iter_defs(tree):
+                end = getattr(node, "end_lineno", node.lineno)
+                body = "\n".join(lines[node.lineno - 1:end])
+                name_toks = tokens(node.name) * 3 + tokens(qual) + tokens(mod)
+                body_toks = tokens(body[:6000])
+                docs.append({
+                    "file": rel, "line": node.lineno, "end": end, "name": f"{mod}.{qual}",
+                    "kind": "class" if isinstance(node, ast.ClassDef) else "def",
+                    "tf": Counter(name_toks + body_toks), "body": body,
+                    "len": len(name_toks) + len(body_toks),
+                })
+    return docs
+
+
+def phrases(query):
+    """Quoted strings and long runs of words: likely error messages or exact snippets."""
+    quoted = re.findall(r"[\"'`]([^\"'`]{6,})[\"'`]", query)
+    idents = [w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_.]{3,}", query) if "_" in w or "." in w or re.search(r"[a-z][A-Z]", w)]
+    return [p.strip() for p in quoted + idents if p.strip()]
+
+
+def rank(docs, query, k1=1.4, b=0.75):
+    q = Counter(tokens(query))
+    if not docs:
+        return []
+    n = len(docs)
+    avg = sum(d["len"] for d in docs) / n or 1.0
+    df = Counter()
+    for d in docs:
+        for t in q:
+            if t in d["tf"]:
+                df[t] += 1
+    exact = phrases(query)
+    scored = []
+    for d in docs:
+        s = 0.0
+        for t, qf in q.items():
+            tf = d["tf"].get(t)
+            if not tf:
+                continue
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+            s += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * d["len"] / avg)) * (1 + math.log(qf))
+        for p in exact:
+            last = p.split(".")[-1]
+            if p in d["body"]:
+                s += 8.0
+            if last and (d["name"].endswith("." + last) or d["name"] == last):
+                s += 12.0
+        if s > 0:
+            scored.append((s, d))
+    scored.sort(key=lambda x: -x[0])
+    return scored
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("query", nargs="+")
+    ap.add_argument("--root", default="/workspace" if os.path.isdir("/workspace") else ".")
+    ap.add_argument("--top", type=int, default=12)
+    a = ap.parse_args()
+    query = " ".join(a.query)
+    docs = build_docs(a.root)
+    hits = rank(docs, query)
+    if not hits:
+        print("No matches. Try other identifiers from the issue, or `grep -rn` a distinctive string.")
+        return
+    files = Counter()
+    for s, d in hits[:60]:
+        files[d["file"]] = max(files[d["file"]], s)
+    print("Top files:")
+    for f, s in files.most_common(5):
+        print(f"  {f}  (score {s:.1f})")
+    print("\nTop definitions (read these with read_file start_line/end_line):")
+    for s, d in hits[: a.top]:
+        print(f"  {d['file']}:{d['line']}-{d['end']}  {d['kind']} {d['name']}  (score {s:.1f})")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
