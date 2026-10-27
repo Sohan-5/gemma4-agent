@@ -285,6 +285,53 @@ with larger models. We had not checked it ourselves.
 
 ---
 
+## 6. LoRA: the mechanism works (Oct 27)
+
+Built before any training data, for the same reason the `locate` skill cost two runs:
+verify the mechanism first. `kaggle/build_lora_nb.py` generates the notebook.
+
+**Zero-init adapter.** For each target `nn.Linear` of shape (out, in) we emit
+`lora_A` (r x in, small random) and `lora_B` (out x r, **all zeros**). Since B @ A = 0,
+the adapter is a mathematical no-op: if serving works, behaviour must be unchanged.
+
+| | |
+| --- | --- |
+| E4B | hidden_size 2560, 42 layers |
+| target modules | 258 (q,k,v,o,gate,up,down across the language model) |
+| tensors | 516, 69.8 MB at rank 16 |
+| lora_B max abs | 0.0 (verified no-op) |
+| unpacked submission | 66.6 MB of the 3 GiB limit |
+
+Key naming matches the official sample adapter exactly:
+`base_model.model.model.language_model.layers.N.mlp.down_proj.lora_A.weight`.
+
+**Architecture gotchas, both found by a diagnostic cell rather than guessing:**
+Gemma 4's *vision tower* wraps projections in `Gemma4ClippableLinear`, which PEFT
+cannot target; the *language model* uses plain `nn.Linear`. Counts from the live model:
+258 Linear inside `language_model`, 148 Gemma4ClippableLinear outside it. Selecting by
+`isinstance(m, nn.Linear)` and `'language_model' in name` is what works - not a name
+regex, and not a `.linear` child, which does not exist in the language model.
+
+**PEFT is usable on the pinned image.** PEFT 0.19.1 installs fine; the only blocker was
+`torchao 0.10` against its `> 0.16` requirement, and we never use torchao quantization.
+`pip install --no-deps -U torchao` takes it to 0.18.0 and leaves torch (2.10.0+cu128)
+and transformers (5.13.1) untouched. PEFT then reports 34,881,536 trainable params
+(0.40% of 8.6B) over the same 258 modules.
+
+**PEFT's tensor naming is identical to the hand-built naming**, so a trained PEFT
+adapter drops into the submission with no renaming, and the dependency-free builder
+remains a fallback that is known to produce the right format.
+
+Still unverified: that the *harness* discovers and serves the adapter. That needs an
+eval run with `adapter: main_lora` in `agent.yaml`. A zero-init adapter must land inside
+the measured noise band (resolved 3.2 +/- 0.45 on 32 tasks).
+
+Note for training: the pinned image matters only for scoring. Training needs transformers
++ torch + peft and nothing from the harness, and ships a single image-agnostic
+`adapter_model.safetensors`.
+
+---
+
 ## 5. Open questions
 
 - Does `locate` beat the model's own grep? (`no_skill` vs `full`, same 32 tasks)

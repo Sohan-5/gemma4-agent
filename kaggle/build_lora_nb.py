@@ -34,11 +34,29 @@ MODEL_DIR  = f'/kaggle/input/models/google/gemma-4/other/{MODEL_NAME}/2'
 OUT        = '/kaggle/working/adapters/main_lora'
 print(MODEL_NAME, 'rank', LORA_RANK)""")
 
-md("## 1. Install peft")
-code("""import subprocess, sys
-subprocess.run([sys.executable,'-m','pip','install','-q','peft'], check=True)
-import peft, torch, transformers
-print('peft', peft.__version__, '| transformers', transformers.__version__, '| torch', torch.__version__)""")
+md("""## 1. Install the wheelhouse transformers
+
+PyPI's `transformers` does not recognise the `gemma4` architecture - only the
+wheelhouse build (5.13.1) does.
+
+We deliberately do **not** install `peft`: its current release requires
+`torchao > 0.16` and this image ships 0.10. A zero-init LoRA is just two tensors per
+target module, so we build it directly and keep the dependency surface at zero.""")
+code("""import subprocess, sys, glob, os
+# The wheelhouse mounts at different paths depending on how it is attached, so find it.
+cands = glob.glob('/kaggle/input/**/transformers-*.whl', recursive=True)
+assert cands, 'wheelhouse not found under /kaggle/input - check the dataset is attached'
+WH = os.path.dirname(cands[0])
+print('wheelhouse:', WH)
+need = []
+for pat in ('transformers-*.whl', 'tokenizers-*.whl', 'safetensors-*.whl', 'compressed_tensors-*.whl'):
+    need += glob.glob(f'{WH}/{pat}')
+print('installing:', [os.path.basename(w) for w in need])
+assert need, 'no wheels matched'
+subprocess.run([sys.executable,'-m','pip','install','-q','--no-deps','--force-reinstall',*need], check=True)
+import importlib; importlib.invalidate_caches()
+import torch, transformers
+print('transformers', transformers.__version__, '| torch', torch.__version__)""")
 
 md("## 2. Inspect the base model\nConfirm the paths and hidden size before building anything.")
 code("""import json, os, glob
@@ -49,23 +67,81 @@ txt = cfg.get('text_config', cfg)
 print('hidden_size:', txt.get('hidden_size'), '| layers:', txt.get('num_hidden_layers'))
 print('files      :', sorted(os.path.basename(p) for p in glob.glob(MODEL_DIR+'/*'))[:12])""")
 
-md("""## 3. Build the zero-init adapter
+md("""## 3a. Inspect the module tree
 
-We load the model on CPU in low precision only to attach PEFT and save the adapter;
-no training happens, so this is cheap.""")
-code("""import torch, os
-from transformers import AutoModelForCausalLM
-from peft import LoraConfig, get_peft_model
+Gemma 4 wraps its projections in `Gemma4ClippableLinear`, which PEFT does not accept,
+and the same `q_proj` names also exist in the vision tower (768-dim). So before
+targeting anything, look at what is actually there.""")
+code("""import torch, collections
+from transformers import AutoConfig, AutoModelForCausalLM
 
-model = AutoModelForCausalLM.from_pretrained(
-    MODEL_DIR, dtype=torch.bfloat16, device_map='cpu', trust_remote_code=True)
-lc = LoraConfig(r=LORA_RANK, lora_alpha=LORA_RANK*2, lora_dropout=0.0,
-                bias='none', task_type='CAUSAL_LM', target_modules=TARGETS)
-peft_model = get_peft_model(model, lc)
-peft_model.print_trainable_parameters()
+cfg = AutoConfig.from_pretrained(MODEL_DIR, trust_remote_code=True)
+if hasattr(cfg, 'quantization_config'):
+    del cfg.quantization_config          # shapes only; no weights are loaded
+with torch.device('meta'):
+    base = AutoModelForCausalLM.from_config(cfg, trust_remote_code=True)
+
+kinds = collections.Counter()
+for n, m in base.named_modules():
+    if n.endswith(tuple(TARGETS)):
+        kinds[(type(m).__name__, 'language_model' in n)] += 1
+print('modules whose name ends in a target projection:')
+for (cls, is_lm), c in kinds.most_common():
+    print(f'   {cls:28s} language_model={is_lm!s:5s} count={c}')
+
+print()
+print('example language-model attention module tree:')
+for n, m in base.named_modules():
+    if n.endswith('language_model.layers.0.self_attn.q_proj'):
+        print('  ', n, '->', type(m).__name__)
+        for cn, cm in m.named_children():
+            print('      child:', cn, '->', type(cm).__name__, getattr(cm, 'in_features', ''), getattr(cm, 'out_features', ''))
+        break""")
+
+md("""## 3b. Build the zero-init adapter directly
+
+For each target `nn.Linear` with shape (out, in) we emit two tensors:
+
+- `lora_A` of shape `(r, in)` - small random values, as PEFT initialises it
+- `lora_B` of shape `(out, r)` - **all zeros**
+
+Because `B @ A = 0`, the adapter contributes nothing: the model must behave exactly as
+if no adapter were loaded. Key names follow the official sample adapter exactly, which
+is what vLLM matches on.""")
+code("""import torch, torch.nn as nn, os, json, math
+from safetensors.torch import save_file
+
+targets = [(n, m) for n, m in base.named_modules()
+           if 'language_model' in n and isinstance(m, nn.Linear) and n.endswith(tuple(TARGETS))]
+assert targets, 'no target modules matched - check the module tree printed above'
+print('targeting', len(targets), 'modules, e.g.', targets[0][0])
+
+g = torch.Generator().manual_seed(0)
+tensors = {}
+for name, mod in targets:
+    fan_in, fan_out = mod.in_features, mod.out_features
+    a = torch.empty(LORA_RANK, fan_in, dtype=torch.float32)
+    a.uniform_(-1.0, 1.0, generator=g).mul_(1.0 / math.sqrt(fan_in))   # Kaiming-ish, as PEFT does
+    tensors[f'base_model.model.{name}.lora_A.weight'] = a.to(torch.bfloat16)
+    tensors[f'base_model.model.{name}.lora_B.weight'] = torch.zeros(fan_out, LORA_RANK, dtype=torch.bfloat16)
+
+OUT = '/kaggle/working/adapters/main_lora'
 os.makedirs(OUT, exist_ok=True)
-peft_model.save_pretrained('/kaggle/working/adapters', selected_adapters=None)
-print(sorted(os.listdir(OUT)) if os.path.isdir(OUT) else sorted(os.listdir('/kaggle/working/adapters')))""")
+save_file(tensors, os.path.join(OUT, 'adapter_model.safetensors'))
+
+json.dump({
+    'peft_type': 'LORA', 'task_type': 'CAUSAL_LM',
+    'base_model_name_or_path': f'google/{MODEL_NAME}',
+    'r': LORA_RANK, 'lora_alpha': LORA_RANK * 2, 'lora_dropout': 0.0,
+    'bias': 'none', 'target_modules': TARGETS,
+    'fan_in_fan_out': False, 'inference_mode': True, 'init_lora_weights': True,
+    'modules_to_save': None, 'rank_pattern': {}, 'alpha_pattern': {},
+    'use_dora': False, 'use_rslora': False, 'revision': None,
+}, open(os.path.join(OUT, 'adapter_config.json'), 'w'), indent=2)
+
+print('tensors:', len(tensors))
+print('size: %.1f MB' % (os.path.getsize(os.path.join(OUT,'adapter_model.safetensors')) / 1e6))
+print('example key:', sorted(tensors)[0])""")
 
 md("""## 4. Check the adapter against the official sample
 
@@ -73,7 +149,7 @@ The sample submission's adapters use keys like
 `base_model.model.model.language_model.layers.0.self_attn.q_proj.lora_A.weight`.
 If ours do not match that shape, vLLM will not apply them.""")
 code("""import glob, json, struct, os
-p = glob.glob('/kaggle/working/adapters/**/adapter_model.safetensors', recursive=True)[0]
+p = '/kaggle/working/adapters/main_lora/adapter_model.safetensors'
 with open(p,'rb') as f:
     n = struct.unpack('<Q', f.read(8))[0]
     head = json.loads(f.read(n))
@@ -123,6 +199,23 @@ Run the dev-eval notebook with this `adapters/` folder and `adapter: main_lora` 
 
 If the run fails, the LoRA path is broken and no amount of training data would help.
 If it succeeds, the mechanism is proven and only the data question remains.""")
+
+md("""## 7. Can we use PEFT for training? (torchao upgrade test)
+
+The adapter above was built by hand, which is fine for a no-op. **Training** wants PEFT.
+PEFT 0.19.1 installs cleanly here; the only blocker was `torchao 0.10` in the image
+against PEFT's `> 0.16` requirement - and we never use torchao quantization at all.
+
+Upgrade `torchao` alone, with `--no-deps` so it cannot drag in a different torch or
+transformers, then try the real PEFT path.""")
+code("import subprocess, sys, importlib\ndef ver(pkg):\n    out = subprocess.run([sys.executable,'-m','pip','show',pkg], capture_output=True, text=True).stdout\n    return next((l.split(': ',1)[1] for l in out.splitlines() if l.startswith('Version')), 'absent')\nprint('before: torchao', ver('torchao'))\nsubprocess.run([sys.executable,'-m','pip','install','-q','--no-deps','-U','torchao'], check=True)\nsubprocess.run([sys.executable,'-m','pip','install','-q','--no-deps','peft'], check=True)\nimportlib.invalidate_caches()\nimport torch, transformers\nprint('after : torchao', ver('torchao'), '| peft', ver('peft'))\nprint('torch unchanged:', torch.__version__, '| transformers:', transformers.__version__)")
+code('# Run in a subprocess so the torchao upgrade is definitely picked up.\nimport subprocess, sys, json\nscript = (\n "import torch, torch.nn as nn, json, sys\\n"\n "from transformers import AutoConfig, AutoModelForCausalLM\\n"\n "from peft import LoraConfig, get_peft_model\\n"\n "import peft, torchao\\n"\n "MODEL_DIR, RANK, TARGETS = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])\\n"\n "cfg = AutoConfig.from_pretrained(MODEL_DIR, trust_remote_code=True)\\n"\n "if hasattr(cfg, \'quantization_config\'): del cfg.quantization_config\\n"\n "with torch.device(\'meta\'):\\n"\n "    base = AutoModelForCausalLM.from_config(cfg, trust_remote_code=True)\\n"\n "base = base.to_empty(device=\'cpu\')\\n"\n "targets = [n for n, m in base.named_modules()\\n"\n "           if \'language_model\' in n and isinstance(m, nn.Linear) and n.endswith(tuple(TARGETS))]\\n"\n "lc = LoraConfig(r=RANK, lora_alpha=RANK*2, lora_dropout=0.0, bias=\'none\',\\n"\n "                task_type=\'CAUSAL_LM\', target_modules=targets)\\n"\n "pm = get_peft_model(base, lc)\\n"\n "pm.print_trainable_parameters()\\n"\n "keys = sorted(k for k, _ in pm.named_parameters() if \'lora_\' in k)\\n"\n "print(\'PEFT_OK\', peft.__version__, torchao.__version__, len(keys))\\n"\n "print(\'PEFT_KEY\', keys[0])\\n")\nr = subprocess.run([sys.executable, \'-c\', script, MODEL_DIR, str(LORA_RANK), json.dumps(TARGETS)],\n                   capture_output=True, text=True)\nprint(r.stdout[-1500:])\nif r.returncode:\n    print(\'--- STDERR tail ---\'); print(r.stderr[-1500:])\nPEFT_USABLE = \'PEFT_OK\' in r.stdout\nprint(\'PEFT USABLE:\', PEFT_USABLE)')
+
+md("""## 8. Does PEFT agree with our hand-built naming?
+
+If PEFT produces the same tensor names we wrote by hand, a trained PEFT adapter drops
+straight into the submission with no renaming.""")
+code("ours = sorted(tensors)[0]\nprint('ours :', ours)\npk = [l.split('PEFT_KEY ', 1)[1] for l in r.stdout.splitlines() if l.startswith('PEFT_KEY')]\nif pk:\n    k = pk[0].replace('.default.weight', '.weight')\n    print('peft :', k)\n    print('identical naming:', k == ours)\nelse:\n    print('PEFT path unavailable - the hand-built adapter stands, and training would')\n    print('move to the default Kaggle image instead.')")
 
 nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python",
       "name": "python3"}, "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
