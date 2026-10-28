@@ -18,11 +18,12 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
-CONDITION  = 'pipeline'  # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
+CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
 N_TASKS    = 32          # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
-REPEAT     = 2           # bump to re-run an identical config and measure run-to-run noise
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}_n{N_TASKS}_r{REPEAT}'
+REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
+USE_ADAPTER = True       # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}_n{N_TASKS}_r{REPEAT}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
@@ -51,8 +52,9 @@ if CONDITION == 'pipeline':
     for f in ('find', 'fix', 'check'):
         q = '/kaggle/working/submission/sub_agents/' + f + '.yaml'
         y = open(q).read()
-        y = chr(10).join(('model: ' + MODEL_NAME if l.startswith('model:') else l)
-                         for l in y.splitlines()) + chr(10)
+        repl = 'model: ' + MODEL_NAME + ((chr(10) + 'adapter: main_lora') if USE_ADAPTER else '')
+        y = chr(10).join((repl if l.startswith('model:') else l)
+                         for l in y.splitlines() if not l.startswith('adapter:')) + chr(10)
         open(q, 'w').write(y)
     txt = open('/kaggle/working/submission/prompts/find.md').read()
 else:
@@ -62,7 +64,7 @@ else:
              + (['get_code_neighbors'] if use_graph else [])
              + ['get_status', 'submit_patch'])
     lines = ['name: swe_coder',
-             'model: ' + MODEL_NAME,
+             'model: ' + MODEL_NAME] + (['adapter: main_lora'] if USE_ADAPTER else []) + [
              'description: Autonomous software engineer that localizes, fixes and verifies a single repository issue.',
              'instruction: !include prompts/system.md',
              'generate_content_config: !include configs/sampling.yaml']
@@ -93,6 +95,18 @@ else:
                            if 'run_skill_script(' not in l and 'Top files' not in l)
         shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
     open(p, 'w').write(txt)
+# adapters/: mounted from the gemma4-lora kernel output, which built it from this same base model.
+ADAPTER_SRC = '/kaggle/input/gemma4-lora/adapters/main_lora'
+ADAPTER_DST = '/kaggle/working/submission/adapters/main_lora'
+shutil.rmtree('/kaggle/working/submission/adapters', ignore_errors=True)
+if USE_ADAPTER:
+    assert os.path.isdir(ADAPTER_SRC), 'attach the gemma4-lora kernel as a notebook input: ' + ADAPTER_SRC
+    shutil.copytree(ADAPTER_SRC, ADAPTER_DST)
+    import json as _json
+    _c = _json.load(open(ADAPTER_DST + '/adapter_config.json'))
+    assert _c['base_model_name_or_path'].endswith(MODEL_NAME), (_c['base_model_name_or_path'], MODEL_NAME)
+    assert _c['r'] <= 128, _c['r']
+    print('adapter main_lora: rank', _c['r'], sorted(os.listdir(ADAPTER_DST)))
 print(agent_yaml)
 print(txt)''')
 
@@ -168,6 +182,9 @@ assert MODEL_PATH.exists(), f'Attach the model input: {MODEL_PATH}'
 adapters = discover_adapters(str(AGENT_DIR), adapter_extensions=ALLOWED_ADAPTER_EXTENSIONS)
 adapter_map = getattr(adapters, 'adapters', None) or {}
 ranks = [r for a in adapter_map.values() if (r := getattr(a, 'rank', None))]
+# The point of the adapter arm: discovery must actually find it, or we are testing nothing.
+print('discovered adapters:', sorted(adapter_map), 'ranks', ranks)
+assert bool(adapter_map) == USE_ADAPTER, (sorted(adapter_map), USE_ADAPTER)
 gpus = torch.cuda.device_count()
 extra = {'gemma-4-12b-it-qat-w4a16-ct': ('--hf-overrides', '{"architectures": ["Gemma4ForCausalLM"], "model_type": "gemma4"}')}
 cfg = VllmConfig(model=str(MODEL_PATH), port=8000, host='127.0.0.1', tool_call_parser='gemma4',

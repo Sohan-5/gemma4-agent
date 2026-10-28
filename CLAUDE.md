@@ -128,7 +128,11 @@ Skills: a directory with `SKILL.md` (YAML frontmatter `name:`) plus `scripts/` a
 
 ## What we have learned so far
 
-Search is the bottleneck for small models, the provided embeddings are broken, and the public leaderboard is too noisy to pick ideas with.
+**Superseded by our own runs — kept for provenance.** This section records what we believed
+going in, from other entrants and from papers using different models. Two of the three claims
+below did not survive first-hand measurement: search is *not* the bottleneck (the largest
+failure band is right-place-wrong-patch in all five live runs), and the embeddings are
+anisotropic and repairable rather than broken. See FINDINGS.md and EXPLAINER.md section 9.
 
 - **Embeddings are near-uniform.** Mean pairwise cosine is 0.80, with p90 at 0.99 and p99 at 1.00, per another entrant. The getting-started notebook shows unrelated functions at 0.9996 similarity. So `search_similar_code` is close to useless.
 - **59 of the 127 task commits have no released graph** ([SWE-GraphBench](https://github.com/natemeton-hub/swe-graphbench)).
