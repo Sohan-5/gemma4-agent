@@ -2,18 +2,20 @@
 
 Run from the project root: python kaggle/build_train_nb.py  (needs: pip install nbformat)
 
-Design notes that are not obvious from the code:
+Four things the first smoke run taught us, all of them shaping this file:
 
-* The adapter format is already proven. Run v10 showed `discover_adapters` finds a rank-16
-  adapter and vLLM serves it, with the score unchanged by a zero-init no-op. So this
-  notebook only has to produce the same file shape with trained numbers in it.
-* PEFT works on the pinned image after `pip install --no-deps -U torchao` (0.10 -> 0.18).
-  torchao is a transitive dependency we never call; torch and transformers stay put.
-* Loss is masked to the **target turn only**. The history is context, not something to
-  imitate - training on it would teach the model to reproduce tool output it will be given.
-* SMOKE first. The quota estimate for this run is arithmetic, not a measurement, and
-  `device_map='auto'` is pipeline-parallel, so four L4s give roughly one L4's throughput.
-  The smoke pass measures tokens/sec and projects the real run before it is launched.
+* **The machine was 2x Tesla T4, not 4x L4.** T4 is Turing: no bf16. The L4 x4 allocation
+  appears to come with the competition attachment, and this kernel had none because
+  internet and competition data cannot both be attached. Hence the next point.
+* **No PEFT, no internet.** PEFT needed a torchao upgrade from PyPI, which forced internet
+  on, which cost us the competition attachment. We already proved our hand-built adapter
+  tensors carry exactly PEFT's key names, so LoRA is implemented directly here - about 20
+  lines - and both dependencies go. The kernel can then attach the competition data.
+* **`compressed_tensors` must be installed.** The model is w4a16 compressed-tensors and
+  will not load without it. It is in the wheelhouse; the first version filtered it out.
+* **Only 4.0% of tokens were supervised** (0.99M of 25.0M). One target turn per window
+  means paying for a 12k-token forward pass to learn from a few hundred tokens of answer.
+  Every assistant turn in the window is now supervised.
 """
 import nbformat as nbf
 import pathlib
@@ -25,32 +27,37 @@ code = lambda s: C.append(nbf.v4.new_code_cell(s))
 
 md("""# Gemma 4 E4B: train the LoRA
 
-Trains a rank-16 LoRA on the 2,806 next-action windows built by the `gemma4-data` kernel
+Trains a rank-16 LoRA on the 2,806 next-action windows from the `gemma4-data` kernel
 (25.0M tokens, 473 repositories, 35% of the budget on `edit_file`).
 
-**GPU L4 x4, internet ON.** Attach: the `gemma4-data` kernel output, the
-`gemma-4-developer-agent-wheelhouse` dataset, and the E4B model.
+**Attach:** the competition data, the `gemma4-data` kernel, the wheelhouse dataset, and
+the E4B model. **Internet: OFF** - see below.
 
-### Why this is the lever
+### Why no PEFT
 
-Five live 32-task runs moved nothing: two prompts, with and without the `locate` skill,
-two budget settings, and a three-agent pipeline all land on 3.2 resolved (sd 0.45). The
-failure decomposition says why - `right_place_wrong_patch` is the largest band in every
-run. The agent reaches the correct file and writes a fix that fails. That is a capability
-gap, and prompts do not close capability gaps.
+PEFT needs `torchao > 0.16` against the image's 0.10, which means a PyPI install, which
+means internet on - and a kernel with internet cannot also attach the competition data.
+The first smoke run, without that attachment, landed on **2x Tesla T4** rather than 4x L4.
+
+We already verified that our hand-built adapter tensors carry exactly PEFT's key names,
+so LoRA here is implemented directly against `nn.Linear`. That removes `peft` and
+`torchao`, removes the need for internet, and lets the kernel attach the competition data.
+
+### Why every assistant turn is supervised
+
+The first run supervised only the final turn of each window: **4.0% of tokens**. We paid
+for a 12,288-token forward pass to learn from a few hundred tokens of answer. Masking now
+covers every assistant turn in the window, so one forward pass trains many decisions.
 
 ### What is already proven
 
 Run v10: a zero-init adapter was discovered, served, and left the score unchanged at 3/32
-(the same three tasks). The adapter pipeline works end to end, so the only new thing here
-is the weights.
+(the same three tasks). The pipeline works; only the weights are new.
 
 ### Run SMOKE first
 
 `SMOKE_STEPS` trains a few dozen steps, measures tokens/sec and projects the full run.
-The published quota figure for this run is arithmetic from FLOP counts, not a measured
-rate - and `device_map='auto'` is pipeline-parallel, so four L4s behave much like one.
-Do not start the full run until the projection is in front of you.""")
+Do not start the full run until that projection is in front of you.""")
 
 md("## 1. Settings")
 code("""MODEL_NAME   = 'gemma-4-e4b-it-qat-w4a16-ct'
@@ -65,43 +72,45 @@ MAX_SEQ      = 14336     # the harness's compaction threshold
 WARMUP       = 20
 SEED         = 0
 
-SMOKE_STEPS  = 30        # 0 = full run. Leave non-zero until you have seen the projection.
-SUBSET       = 0         # 0 = all windows
+SMOKE_STEPS  = 25        # 0 = full run. Leave non-zero until you have seen the projection.
+SUBSET       = 400       # windows to encode; 0 = all (encoding is not free)
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
-md("## 2. Install\n`transformers` from the wheelhouse (PyPI does not know `gemma4`), then PEFT. The only blocker is `torchao 0.10` against PEFT's `>0.16`; we never call torchao, so `--no-deps` upgrades it alone and leaves torch and transformers untouched.")
+md("## 2. Install from the wheelhouse\nNo internet. `compressed_tensors` is required to load a w4a16 checkpoint and the first version of this notebook filtered it out.")
 code("""import glob, os, subprocess, sys
 cands = glob.glob('/kaggle/input/**/transformers-*.whl', recursive=True)
 assert cands, ('wheelhouse not found under /kaggle/input; present: '
                + str(sorted(os.listdir('/kaggle/input'))))
 WH = os.path.dirname(cands[0])
+NEED = ('transformers', 'tokenizers', 'safetensors', 'compressed_tensors')
 whl = [w for w in glob.glob(WH + '/*.whl')
-       if os.path.basename(w).split('-')[0] in ('transformers', 'tokenizers', 'safetensors')]
+       if os.path.basename(w).split('-')[0] in NEED]
+got = {os.path.basename(w).split('-')[0] for w in whl}
+assert got == set(NEED), f'missing from wheelhouse: {set(NEED) - got}'
 print('wheelhouse:', WH)
+print('installing:', sorted(os.path.basename(w) for w in whl))
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps'] + whl, check=True)
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', '-U', 'torchao'], check=True)
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', 'peft'], check=True)
 
-import torch, transformers, peft, torchao
+import torch, transformers, compressed_tensors
 print('torch', torch.__version__, '| transformers', transformers.__version__)
-print('peft', peft.__version__, '| torchao', torchao.__version__)
 n_gpu = torch.cuda.device_count()
 print('GPUs:', n_gpu)
 for i in range(n_gpu):
     pr = torch.cuda.get_device_properties(i)
     print(f'  {i}: {pr.name}  {pr.total_memory/1e9:.0f} GB')
+BF16 = torch.cuda.is_bf16_supported()
+DTYPE = torch.bfloat16 if BF16 else torch.float16
+print('bf16 supported:', BF16, '-> dtype', DTYPE)
 if n_gpu < 4:
     print()
     print('NOTE: this machine has', n_gpu, 'GPU(s), not the 4 the scoring machine uses.')
-    print('Throughput and the projection below describe THIS machine only.')
-""")
+    print('Throughput and the projection below describe THIS machine only.')""")
 
 md("## 3. Load the windows")
 code("""import json, random
-# Find the data rather than hard-code a mount path. This is the third time an assumed
-# /kaggle/input path has been wrong: the wheelhouse mounts under datasets/metric/..., and
-# a kernel output does not land where its slug suggests.
+# Find the data rather than hard-code a mount path: the wheelhouse lives under
+# datasets/metric/..., and a kernel output under notebooks/<user>/<slug>/.
 hits = glob.glob('/kaggle/input/**/train.jsonl', recursive=True)
 assert hits, ('train.jsonl not found; /kaggle/input holds: '
               + str(sorted(os.listdir('/kaggle/input'))))
@@ -110,25 +119,32 @@ CONVERTER = os.path.dirname(glob.glob('/kaggle/input/**/convert_trajectories.py'
                                       recursive=True)[0])
 print('data     :', DATA_PATH)
 print('converter:', CONVERTER)
+
 rows = [json.loads(l) for l in open(DATA_PATH, encoding='utf-8')]
+N_ALL = len(rows)
 random.Random(SEED).shuffle(rows)
 if SUBSET:
     rows = rows[:SUBSET]
-print(f'{len(rows)} windows | {sum(r["n_tokens"] for r in rows)/1e6:.1f}M tokens')
+print(f'{len(rows)} of {N_ALL} windows | {sum(r["n_tokens"] for r in rows)/1e6:.1f}M tokens')
 
-import collections
-acts = collections.Counter(c['function']['name']
-                           for r in rows for c in r['messages'][-1].get('tool_calls', []))
-print('target actions:', dict(acts))
-print('distinct repos:', len({r['repo'] for r in rows}))
 # The validation set must not be in here. Cheap to assert, catastrophic to get wrong.
 DEV = {'fastapi', 'rich', 'requests', 'httpx'}
 leak = {r['repo'] for r in rows if r['repo'].split('/')[-1].lower() in DEV}
 assert not leak, f'dev repo in training data: {leak}'
 print('verified: no dev-repo window in the training set')""")
 
-md("## 4. Tokenize, masking everything but the target turn\nThe history is context to condition on, not text to imitate: training on it would teach the model to produce tool output that the harness supplies.")
-code("""from pathlib import Path
+md("""## 4. Tokenize, supervising every assistant turn
+
+For each assistant message we render the prefix before it and the prefix including it;
+the tokens between are its span and get real labels. Everything else stays `-100`:
+tool output is given to the model, not produced by it, and training on it would teach
+the model to invent results.
+
+The prefix-containment check is asserted rather than assumed - if the template ever
+stopped composing this way, the labels would silently point at the wrong tokens and the
+run would look fine.""")
+code("""import time
+from pathlib import Path
 from transformers import AutoTokenizer
 sys.path.insert(0, CONVERTER)   # convert_trajectories.py travels with the data
 import convert_trajectories as ct
@@ -138,135 +154,189 @@ assert MODEL_PATH.exists(), f'Attach the model input: {MODEL_PATH}'
 tok = AutoTokenizer.from_pretrained(str(MODEL_PATH))
 TOOLS = ct.tool_schemas()
 
-def encode(messages):
-    \"\"\"Return (input_ids, labels) with labels = -100 everywhere except the last turn.\"\"\"
-    prompt = tok.apply_chat_template(messages[:-1], tools=TOOLS, tokenize=False,
-                                     add_generation_prompt=True)
-    full   = tok.apply_chat_template(messages, tools=TOOLS, tokenize=False)
-    if not full.startswith(prompt):
-        return None                       # template did not compose; skip rather than guess
-    ids  = tok(full,   add_special_tokens=False)['input_ids']
-    pids = tok(prompt, add_special_tokens=False)['input_ids']
-    if len(ids) > MAX_SEQ or len(pids) >= len(ids):
-        return None
-    labels = [-100] * len(pids) + ids[len(pids):]
-    return ids, labels
+def render(msgs, gen=False):
+    return tok.apply_chat_template(msgs, tools=TOOLS, tokenize=False,
+                                   add_generation_prompt=gen)
 
-examples, skipped = [], 0
-for r in rows:
+def n_tok(text):
+    return len(tok(text, add_special_tokens=False)['input_ids'])
+
+def encode(messages):
+    full = render(messages)
+    ids = tok(full, add_special_tokens=False)['input_ids']
+    if len(ids) > MAX_SEQ:
+        return None
+    labels = [-100] * len(ids)
+    spans = 0
+    for k, m in enumerate(messages):
+        if m['role'] != 'assistant':
+            continue
+        pre, upto = render(messages[:k], gen=True), render(messages[:k + 1])
+        if not full.startswith(upto) or not upto.startswith(pre):
+            return None                      # template did not compose; skip, do not guess
+        a, b = n_tok(pre), n_tok(upto)
+        if not (0 <= a < b <= len(ids)):
+            return None
+        labels[a:b] = ids[a:b]
+        spans += 1
+    return (ids, labels) if spans else None
+
+examples, skipped, t0 = [], 0, time.time()
+for i, r in enumerate(rows):
     e = encode(r['messages'])
     if e is None:
         skipped += 1
-        continue
-    examples.append(e)
-print(f'encoded {len(examples)}, skipped {skipped}')
+    else:
+        examples.append(e)
+    if (i + 1) % 100 == 0:
+        print(f'  {len(examples)} encoded / {i+1} seen  {time.time()-t0:.0f}s', flush=True)
 assert examples, 'nothing encoded - check the chat template'
-sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
-tot = sum(len(i) for i, _ in examples)
-print(f'{tot/1e6:.1f}M tokens, {sup/1e6:.2f}M supervised ({100.0*sup/tot:.1f}%)')
-print('\\n--- one target turn, decoded ---')
-i, lab = examples[0]
-print(tok.decode([t for t in lab if t != -100])[:500])""")
 
-md("## 5. Model and adapter\nTargets are selected by `isinstance(m, nn.Linear)` inside `language_model`. Gemma 4's vision tower uses `Gemma4ClippableLinear`, which PEFT cannot wrap - a name-based filter would silently pick up 148 of those and produce an adapter vLLM cannot load.")
-code("""import torch.nn as nn
+tot = sum(len(i) for i, _ in examples)
+sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
+print(f'\\nencoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
+print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.2f}M supervised ({100.0*sup/tot:.1f}%)')
+print('(the single-target version of this notebook managed 4.0%)')""")
+
+md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
+code("""import math
+import torch.nn as nn
 from transformers import AutoModelForCausalLM
-from peft import LoraConfig, get_peft_model
+
+class LoRALinear(nn.Module):
+    def __init__(self, base, r, alpha, dropout):
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False
+        dev = next(base.parameters()).device
+        self.lora_A = nn.Parameter(torch.empty(r, base.in_features, dtype=torch.float32,
+                                               device=dev))
+        self.lora_B = nn.Parameter(torch.zeros(base.out_features, r, dtype=torch.float32,
+                                               device=dev))
+        nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
+        self.scaling = alpha / r
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x):
+        out = self.base(x)
+        h = self.drop(x).to(self.lora_A.dtype)
+        delta = (h @ self.lora_A.t()) @ self.lora_B.t()
+        return out + (delta * self.scaling).to(out.dtype)
 
 torch.manual_seed(SEED)
-base = AutoModelForCausalLM.from_pretrained(
-    str(MODEL_PATH), torch_dtype=torch.bfloat16, device_map='auto', low_cpu_mem_usage=True)
-base.config.use_cache = False
+model = AutoModelForCausalLM.from_pretrained(
+    str(MODEL_PATH), dtype=DTYPE, device_map='auto', low_cpu_mem_usage=True)
+model.config.use_cache = False
 
 SUFFIX = ('q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj')
-targets = [n for n, m in base.named_modules()
+targets = [n for n, m in model.named_modules()
            if 'language_model' in n and isinstance(m, nn.Linear) and n.endswith(SUFFIX)]
 print('target modules:', len(targets), '| e.g.', targets[0])
 assert len(targets) == 258, f'expected 258 language-model projections, got {len(targets)}'
 
-model = get_peft_model(base, LoraConfig(
-    r=LORA_RANK, lora_alpha=LORA_ALPHA, lora_dropout=LORA_DROPOUT, bias='none',
-    task_type='CAUSAL_LM', target_modules=targets))
-model.print_trainable_parameters()
-model.gradient_checkpointing_enable()
-model.enable_input_require_grads()""")
+for p in model.parameters():
+    p.requires_grad = False
+for name in targets:
+    parent = model.get_submodule(name.rsplit('.', 1)[0])
+    child = name.rsplit('.', 1)[1]
+    setattr(parent, child, LoRALinear(getattr(parent, child),
+                                      LORA_RANK, LORA_ALPHA, LORA_DROPOUT))
 
-md("## 6. Train\nOne example per step at this sequence length, with gradient accumulation for an effective batch of 8. Timing is printed so the smoke run can project the full pass.")
-code("""import math, time
-from torch.optim import AdamW
+trainable = [p for p in model.parameters() if p.requires_grad]
+n_tr = sum(p.numel() for p in trainable)
+n_all = sum(p.numel() for p in model.parameters())
+print(f'trainable params: {n_tr:,} of {n_all:,} ({100.0*n_tr/n_all:.3f}%)')
+assert n_tr > 0, 'nothing is trainable'
+model.gradient_checkpointing_enable()""")
+
+md("## 6. Train")
+code("""from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 
 order = list(range(len(examples))) * EPOCHS
 random.Random(SEED).shuffle(order)
-total_steps = len(order) // ACCUM if not SMOKE_STEPS else SMOKE_STEPS
-opt = AdamW([p for p in model.parameters() if p.requires_grad], lr=LR, weight_decay=0.0)
+total_steps = SMOKE_STEPS if SMOKE_STEPS else len(order) // ACCUM
+opt = AdamW(trainable, lr=LR, weight_decay=0.0)
 sched = LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(WARMUP, 1)) *
                  (0.5 * (1 + math.cos(math.pi * min(1.0, s / max(total_steps, 1))))))
 
-dev = next(p.device for p in model.parameters() if p.requires_grad)
+dev = trainable[0].device
 model.train()
 losses, seen_tokens, step, t0 = [], 0, 0, time.time()
 
 for k, idx in enumerate(order):
     ids, lab = examples[idx]
-    ids_t = torch.tensor([ids], device=dev)
-    lab_t = torch.tensor([lab], device=dev)
-    out = model(input_ids=ids_t, labels=lab_t)
+    out = model(input_ids=torch.tensor([ids], device=dev),
+                labels=torch.tensor([lab], device=dev))
     (out.loss / ACCUM).backward()
     losses.append(out.loss.item())
     seen_tokens += len(ids)
 
     if (k + 1) % ACCUM == 0:
-        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+        torch.nn.utils.clip_grad_norm_(trainable, 1.0)
         opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
         step += 1
-        if step % 5 == 0 or step == 1:
+        if step == 1 or step % 5 == 0:
             el = time.time() - t0
-            print(f'step {step:4d}/{total_steps}  loss {sum(losses[-40:])/len(losses[-40:]):.4f}  '
-                  f'{seen_tokens/el:7.0f} tok/s  {el/60:5.1f} min', flush=True)
+            print(f'step {step:4d}/{total_steps}  loss {sum(losses[-40:])/len(losses[-40:]):.4f}'
+                  f'  {seen_tokens/el:7.0f} tok/s  {el/60:5.1f} min', flush=True)
         if SMOKE_STEPS and step >= SMOKE_STEPS:
             break
 
 elapsed = time.time() - t0
 rate = seen_tokens / elapsed
-print(f'\\n{step} steps, {seen_tokens/1e6:.2f}M tokens, {elapsed/60:.1f} min, {rate:.0f} tok/s')""")
+print(f'\\n{step} steps, {seen_tokens/1e6:.2f}M tokens, {elapsed/60:.1f} min, {rate:.0f} tok/s')
+print(f'loss: first 40 {sum(losses[:40])/min(40, len(losses)):.4f}  '
+      f'last 40 {sum(losses[-40:])/len(losses[-40:]):.4f}')""")
 
 md("## 7. Project the full run before paying for it")
-code("""full_tokens = sum(len(i) for i, _ in examples) * EPOCHS
+code("""per_window = sum(len(i) for i, _ in examples) / max(len(examples), 1)
+full_tokens = per_window * N_ALL * EPOCHS
 hours = full_tokens / rate / 3600
-print(f'measured rate      : {rate:.0f} tokens/sec')
-print(f'full run           : {full_tokens/1e6:.1f}M tokens')
+gpu0 = torch.cuda.get_device_properties(0).name
+print(f'measured rate      : {rate:.0f} tokens/sec on {n_gpu}x {gpu0}')
+print(f'full run ({N_ALL} win): {full_tokens/1e6:.1f}M tokens')
 print(f'projected wall time: {hours:.1f} h')
-print(f'projected quota    : {2*hours:.1f} h   (L4x4 bills at 2x)')
+print(f'projected quota    : {2*hours:.1f} h   (GPU kernels bill at 2x)')
 print()
 if SMOKE_STEPS:
-    print('This was a SMOKE run - no adapter worth keeping.')
-    print('Set SMOKE_STEPS = 0 to train for real, after checking the projection above')
-    print('against the quota left this week.')
+    print('SMOKE run - nothing saved. Check the projection against the quota left this')
+    print('week, then set SMOKE_STEPS = 0 and SUBSET = 0.')
 else:
     print('Full run complete.')""")
 
-md("## 8. Save the adapter\nSaved in the layout run v10 proved the harness discovers and serves; the key names are asserted against it rather than assumed.")
+md("## 8. Save the adapter\nSaved in the exact layout run v10 proved the harness discovers and serves; the key names and the non-zero `lora_B` are asserted rather than assumed.")
 code("""if not SMOKE_STEPS:
+    from safetensors.torch import save_file
     os.makedirs(OUT, exist_ok=True)
-    model.save_pretrained(OUT, safe_serialization=True)
-    from safetensors.torch import load_file
-    t = load_file(f'{OUT}/adapter_model.safetensors')
-    cfg = json.load(open(f'{OUT}/adapter_config.json'))
-    print('files :', sorted(os.listdir(OUT)))
-    print('tensors:', len(t), '|', os.path.getsize(f'{OUT}/adapter_model.safetensors')/1e6, 'MB')
-    print('rank  :', cfg['r'])
-    k = sorted(t)[0]
+    tensors = {}
+    for name in targets:
+        mod = model.get_submodule(name)
+        tensors[f'base_model.model.{name}.lora_A.weight'] = mod.lora_A.detach().cpu().to(torch.bfloat16)
+        tensors[f'base_model.model.{name}.lora_B.weight'] = mod.lora_B.detach().cpu().to(torch.bfloat16)
+    save_file(tensors, f'{OUT}/adapter_model.safetensors')
+    json.dump({'peft_type': 'LORA', 'task_type': 'CAUSAL_LM',
+               'base_model_name_or_path': f'google/{MODEL_NAME}',
+               'r': LORA_RANK, 'lora_alpha': LORA_ALPHA, 'lora_dropout': LORA_DROPOUT,
+               'bias': 'none', 'target_modules': list(SUFFIX), 'fan_in_fan_out': False,
+               'inference_mode': True, 'init_lora_weights': True, 'modules_to_save': None,
+               'rank_pattern': {}, 'alpha_pattern': {}, 'use_dora': False,
+               'use_rslora': False, 'revision': None},
+              open(f'{OUT}/adapter_config.json', 'w'), indent=2)
+
+    k = sorted(tensors)[0]
+    size = os.path.getsize(f'{OUT}/adapter_model.safetensors') / 1e6
+    print('files  :', sorted(os.listdir(OUT)))
+    print('tensors:', len(tensors), f'| {size:.1f} MB')
     print('example key:', k)
-    assert len(t) == 516, f'expected 516 tensors (258 modules x A,B), got {len(t)}'
+    assert len(tensors) == 516, f'expected 516 tensors (258 x A,B), got {len(tensors)}'
     assert k.startswith('base_model.model.model.language_model'), k
-    assert k.endswith('.weight') and '.default.' not in k, k
-    assert cfg['r'] <= 128, cfg['r']
-    # A trained lora_B must NOT be all zeros - that was the no-op we used as a plumbing test.
-    b = [v for n, v in t.items() if 'lora_B' in n]
-    mx = max(float(v.abs().max()) for v in b)
+    # A trained lora_B must NOT be all zeros - that is the no-op we used as a plumbing
+    # test, and it would score inside the noise band while looking like a null result.
+    mx = max(float(v.abs().max()) for n, v in tensors.items() if 'lora_B' in n)
     print('lora_B max abs:', mx)
-    assert mx > 0, 'lora_B is all zeros - this adapter would be a no-op'
+    assert mx > 0, 'lora_B is all zeros - training changed nothing'
     print('\\nadapter OK - matches the format verified in run v10')
 else:
     print('smoke run: nothing saved')""")
@@ -286,6 +356,8 @@ for i, c in enumerate(nb.cells):
     except SyntaxError as e:
         bad += 1
         print('CELL', i, 'SyntaxError:', e)
+# A builder that prints "SyntaxError" and writes the file anyway is how three broken
+# notebooks reached Kaggle. Fail instead of warning.
 if bad:
     raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
 nbf.write(nb, str(out))
