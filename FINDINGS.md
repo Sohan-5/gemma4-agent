@@ -461,6 +461,92 @@ tasks are the validation set and must never appear in training.
 
 ---
 
+## 9. Training set built (Oct 29)
+
+2,806 next-action windows, 25.0M tokens, 473 repositories, 97 MB.
+Built by `kaggle/gemma4-data.ipynb` on a **CPU** kernel, so it cost no GPU quota.
+Logic in `kaggle/convert_trajectories.py`, unit-tested on a real row before any Kaggle run.
+
+### Four bugs the unit test caught before they reached the data
+
+1. Tool responses carry **no `tool_call_id`** - the schema flattens every message to
+   {content, role, tool_calls}. Calls and responses pair **positionally**.
+2. The closing `finish` call has **no response** (71 assistant, 70 tool messages). Only
+   that one shortfall is allowed; any other means the trajectory is out of step.
+3. `str_replace_editor view` is used on **directories**, which is `run_command("ls")`
+   here, not `read_file`.
+4. The agents write scratch scripts **into the repository** - 15 at the repo root in one
+   sampled trajectory. Our patch is `git diff` over /workspace, so each would be shipped
+   inside the patch. Files created at the repo root are rewritten to /tmp.
+
+`model_patch` cannot be used to tell scratch from real work: in this dataset it is the raw
+diff of everything the agent did, debris included. The sampled row's patch lists
+reproduce_issue.py, test_fallback.py and 13 more beside the one real source edit. As a
+reference patch it marks the debris as legitimate - the opposite of the truth.
+
+### Whole trajectories do not fit, and should not
+
+Run v3 converted all 34,269 rows and kept **17**. Median trajectory 44,336 tokens, p90
+67,907, p99 102,703, max 246,912 - against a 32,768 serving ceiling.
+
+Length was the symptom. The design error was ours: at inference the harness compacts
+context every 15 events at a **14,336-token threshold**, so the agent is never shown a 44k
+history. Whole-trajectory training would have fit a context length that cannot occur at
+test time. Raising the cap would have produced a small, equally mismatched set.
+
+Each trajectory is now cut into **(recent history -> next action)** windows sized to that
+threshold, trimming whole assistant+responses groups so no response is orphaned. The
+closing `submit_patch` turn is always one window; the rest are evenly spaced, so a rebuild
+reproduces the same set.
+
+### Three shape problems in v4, fixed in v5
+
+v4 built 30,000 windows that were the wrong shape:
+
+| problem | v4 | v5 |
+| --- | --- | --- |
+| repo concentration | 8 repos, 66% pandas+numpy | **473 repos, top share 17.6%** |
+| size | 250M tokens (~30 quota-hours, est.) | **25.0M tokens (~3, est.)** |
+| target actions | 55% run_command, 5% edit_file | **edit_file 35% of tokens** |
+
+The stream is clustered by repository and v4 read the first 5,158 rows. The hidden test
+set is private repositories, so repo-specific knowledge transfers nothing; v5 shuffles
+with a 20k buffer.
+
+The action quotas are the important change. Our measured bottleneck is
+right-place-wrong-patch, so the natural distribution was spending more than half the
+budget on shell navigation - not where tasks are lost. **This correction is only visible
+because of the failure decomposition**; without it we would have trained on the natural
+mix, got a model better at `grep`, and measured nothing.
+
+### Verified on the downloaded file, not the summary
+
+```
+windows 2806 | distinct repos 473 | top share 17.6% | dev-repo leaks 0
+licences: BSD-3 1074, MIT 943, Apache-2.0 689, BSD-2 100
+structural failures 0 | over budget 0
+system first 2806/2806 | user second 2806/2806 | ends with a tool call 2806/2806
+write_file targets: /tmp 3128, inside repo 21
+truncated windows: 2316 (83%)
+```
+
+The 21 in-repo `write_file` targets are files created **inside a package**, which the
+scratch rule deliberately leaves alone: those are genuine new source files.
+
+Dev-repo rows excluded: 13 of 4,427 seen (v3 measured the full-stream rate at 73 of
+34,269, 0.2%).
+
+### Caveats
+
+- 83% of windows are truncated histories. That matches compaction at inference, but it is
+  an approximation of it: the harness *summarises* on compaction, we cut.
+- The quota shares are a judgement from the failure decomposition, not a measured optimum.
+  An ablation over the mix is a possible paper arm.
+- The token-budget-to-quota-hours estimate is arithmetic from FLOP counts, not a measured
+  training rate. Label it an estimate until a run exists.
+
+---
+
 ## 5. Open questions
 
 - Does `locate` beat the model's own grep? (`no_skill` vs `full`, same 32 tasks)
