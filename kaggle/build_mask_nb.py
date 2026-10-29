@@ -105,7 +105,10 @@ def assistant_char_spans(text):
         a = text.find(chr(10), a) + 1                 # skip the role line
         b = text.find(TURN_CLOSE, a)
         if b < 0:
-            break
+            # The final model turn of a window is not closed - the trajectory ends mid-turn.
+            # Supervise to the end rather than discarding the window: 62 of 400 were lost
+            # this way, and they are exactly the windows ending on the action we care about.
+            b = len(text)
         # subtract tool responses nested inside this turn
         cur, j = a, a
         while True:
@@ -120,7 +123,8 @@ def assistant_char_spans(text):
                 spans.append((cur, t))
             cur, j = e, e
         if b > cur:
-            spans.append((cur, b + len(TURN_CLOSE)))   # include the closer: teaches stopping
+            end = min(len(text), b + len(TURN_CLOSE))  # include the closer: teaches stopping
+            spans.append((cur, end))
         i = b + len(TURN_CLOSE)
     return spans
 

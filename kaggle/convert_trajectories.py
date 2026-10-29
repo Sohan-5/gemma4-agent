@@ -41,6 +41,33 @@ HARNESS_TOOLS = {
 # response) is safe: the assistant's own reasoning is preserved by thinking_config.
 DROP_CALLS = {"think"}
 
+# The harness truncates tool output before the agent ever sees it: command output at 5,000
+# characters, read_file at 150 lines / 10,000 characters. OpenHands had no such caps, so
+# these trajectories carry tool responses the harness would never produce.
+#
+# Capping them matters twice over. It matches inference - the model should learn to work
+# from truncated output, because that is all it will get. And it fixes the training
+# economics: with full-length output the median window was 10k tokens of which 0.9% was
+# supervised, so we would pay for ~10,000 tokens of forward pass to learn from ~90.
+TOOL_OUTPUT_CHARS = {"run_command": 5000, "read_file": 10000}
+TOOL_OUTPUT_DEFAULT = 5000
+READ_FILE_LINES = 150
+TRUNCATION_NOTE = chr(10) + "... [output truncated]"
+
+
+def cap_output(tool_name, text):
+    """Truncate a tool response to what the harness would actually have returned."""
+    if not isinstance(text, str):
+        return text
+    if tool_name == "read_file":
+        lines = text.splitlines()
+        if len(lines) > READ_FILE_LINES:
+            text = chr(10).join(lines[:READ_FILE_LINES]) + TRUNCATION_NOTE
+    cap = TOOL_OUTPUT_CHARS.get(tool_name, TOOL_OUTPUT_DEFAULT)
+    if len(text) > cap:
+        text = text[:cap] + TRUNCATION_NOTE
+    return text
+
 _WS_PREFIX = re.compile(r"/workspace/[A-Za-z0-9_.\-]+__[A-Za-z0-9_.\-]+(?:__[0-9.]+)?")
 _ISSUE = re.compile(r"<issue_description>\s*(.*?)\s*</issue_description>", re.S)
 _PATCH_FILES = re.compile(r"^\+\+\+ b/(\S+)", re.M)
@@ -297,8 +324,8 @@ def convert_trajectory(row, system_prompt):
                  "function": {"name": new_name,
                               "arguments": json.dumps(new_args, ensure_ascii=False)}},
                 None if resp is None else
-                {"role": "tool", "tool_call_id": call_id,
-                 "name": new_name, "content": rw(resp.get("content") or "")},
+                {"role": "tool", "tool_call_id": call_id, "name": new_name,
+                 "content": cap_output(new_name, rw(resp.get("content") or ""))},
             ))
 
         content = rw(m.get("content") or "")
