@@ -269,9 +269,22 @@ n_tr = sum(p.numel() for p in trainable)
 n_all = sum(p.numel() for p in model.parameters())
 print(f'trainable params: {n_tr:,} of {n_all:,} ({100.0*n_tr/n_all:.3f}%)')
 assert n_tr > 0, 'nothing is trainable'
-model.gradient_checkpointing_enable()""")
+model.gradient_checkpointing_enable()
+# Checkpointed segments need an input that requires grad, or the recomputed graph has
+# nothing to attach the LoRA gradients to.
+model.enable_input_require_grads()
+print('vocab size:', model.config.get_text_config().vocab_size)""")
 
-md("## 6. Train")
+md("""## 6. Train
+
+The loss is computed **only at supervised positions**. Passing `labels=` to the model
+materialises logits for every token: at a 12k sequence and a ~256k vocabulary that is
+`12288 x 256000 x 2 bytes` = over 6 GB for the forward pass alone, and backward needs it
+again. That is what blew up on a 24 GB card.
+
+Since only the assistant spans carry labels, we run the transformer, keep the hidden
+states at those positions, and apply the LM head to those alone. The arithmetic is
+identical; the tensor is several times smaller.""")
 code("""from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 
@@ -286,12 +299,21 @@ dev = trainable[0].device
 model.train()
 losses, seen_tokens, step, t0 = [], 0, 0, time.time()
 
+import torch.nn.functional as F
+body, head = model.model, model.lm_head        # transformer trunk and LM head
+
+def supervised_loss(ids, lab):
+    h = body(input_ids=torch.tensor([ids], device=dev)).last_hidden_state[0]
+    tgt = torch.tensor(lab, device=h.device)[1:]          # predict token i+1 from state i
+    sel = (tgt != -100).nonzero(as_tuple=True)[0]
+    logits = head(h[:-1].index_select(0, sel))
+    return F.cross_entropy(logits.float(), tgt.index_select(0, sel)), sel.numel()
+
 for k, idx in enumerate(order):
     ids, lab = examples[idx]
-    out = model(input_ids=torch.tensor([ids], device=dev),
-                labels=torch.tensor([lab], device=dev))
-    (out.loss / ACCUM).backward()
-    losses.append(out.loss.item())
+    loss, n_sup = supervised_loss(ids, lab)
+    (loss / ACCUM).backward()
+    losses.append(loss.item())
     seen_tokens += len(ids)
 
     if (k + 1) % ACCUM == 0:
