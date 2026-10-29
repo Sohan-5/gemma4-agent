@@ -334,7 +334,10 @@ def supervised_loss(ids, lab):
     tgt = torch.tensor(lab, device=h.device)[1:]          # predict token i+1 from state i
     sel = (tgt != -100).nonzero(as_tuple=True)[0]
     logits = head(h[:-1].index_select(0, sel))
-    return F.cross_entropy(logits.float(), tgt.index_select(0, sel)), sel.numel()
+    # device_map='auto' puts the last decoder layer and lm_head on different cards, so the
+    # logits come back somewhere other than where the targets were built.
+    y = tgt.index_select(0, sel).to(logits.device)
+    return F.cross_entropy(logits.float(), y), sel.numel()
 
 for k, idx in enumerate(order):
     ids, lab = examples[idx]
