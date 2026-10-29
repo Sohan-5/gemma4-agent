@@ -57,12 +57,22 @@ Rows from fastapi, rich, requests and httpx never reach the training set: those 
 md("## 1. Settings")
 code("""DATASET      = 'nvidia/SWE-Hero-openhands-trajectories'
 MODEL_NAME   = 'gemma-4-e4b-it-qat-w4a16-ct'
-MAX_PROMPT   = 12288     # under the harness's 14,336 compaction threshold
-MAX_PER_TRAJ = 6         # windows per trajectory; the final submit_patch is always one
-TARGET       = 30000     # stop once we have this many windows
-LIMIT        = 0         # 0 = stream until TARGET; set e.g. 200 for a smoke test
+MAX_PROMPT   = 12288       # under the harness's 14,336 compaction threshold
+MAX_PER_TRAJ = 4
+TOKEN_BUDGET = 25_000_000  # what fits ~3 quota-hours of L4x4 training
+SHUFFLE_BUF  = 20000       # the stream is clustered by repo; shuffle or we get 66% pandas
+SEED         = 0
+LIMIT        = 0           # 0 = stream until the budget; set e.g. 200 for a smoke test
 OUT_DIR      = '/kaggle/working/data'
-print(f'{DATASET} | prompt<={MAX_PROMPT} | <={MAX_PER_TRAJ}/traj | target {TARGET}')""")
+
+# Our measured bottleneck is right-place-wrong-patch: the agent finds the file and then
+# writes a bad fix. Left alone the data is 55% run_command, 5% edit_file - mostly shell
+# navigation, which is not where we lose tasks. These quotas spend the budget on the
+# actions we actually need to improve.
+ACTION_QUOTA = {'edit_file': 0.35, 'write_file': 0.10, 'read_file': 0.20,
+                'run_command': 0.20, 'submit_patch': 0.15}
+print(f'{DATASET} | prompt<={MAX_PROMPT} | budget {TOKEN_BUDGET/1e6:.0f}M tokens')
+print('action quotas:', ACTION_QUOTA)""")
 
 md("## 2. Install\n`transformers` comes from the wheelhouse: the PyPI build does not know the `gemma4` architecture.")
 code("""import glob, os, subprocess, sys
@@ -136,7 +146,13 @@ print('self-test OK')""")
 
 md("## 7. Build the set\nStreamed, so the 4.2 GB of parquet never has to sit in RAM at once. Stops at `TARGET` windows.")
 code("""import time, collections
-ds = load_dataset(DATASET, split='train', streaming=True)
+# Shuffled: v4 took the first 5,158 rows and got 66% pandas+numpy across 8 repos. The
+# hidden test set is private repositories, so repo-specific knowledge is worth nothing and
+# diversity is worth a lot.
+ds = load_dataset(DATASET, split='train', streaming=True).shuffle(seed=SEED,
+                                                                  buffer_size=SHUFFLE_BUF)
+quota = {k: int(TOKEN_BUDGET * v) for k, v in ACTION_QUOTA.items()}
+spent = {k: 0 for k in quota}
 
 train_f = open(f'{OUT_DIR}/train.jsonl', 'w', encoding='utf-8')
 dev_f   = open(f'{OUT_DIR}/dev_repo_excluded.jsonl', 'w', encoding='utf-8')
@@ -149,7 +165,7 @@ for row in ds:
     seen += 1
     if LIMIT and seen > LIMIT:
         break
-    if kept_win >= TARGET:
+    if all(spent[k] >= quota[k] for k in quota):
         break
     msgs, reason = ct.convert_trajectory(row, SYSTEM)
     if msgs is None:
@@ -165,10 +181,15 @@ for row in ds:
 
     wrote = 0
     for w in ct.make_windows(msgs, msg_cost, MAX_PROMPT, MAX_PER_TRAJ):
+        action = w['messages'][-1]['tool_calls'][0]['function']['name']
+        if spent.get(action, 0) >= quota.get(action, 0):
+            reasons['quota_full:' + action] += 1
+            continue
         n = n_tokens(w['messages'])
         if n > MAX_PROMPT + 2048:      # the per-message estimate drifted: drop it
             reasons['window_too_long'] += 1
             continue
+        spent[action] += n
         lengths.append(n)
         for c in w['messages'][-1].get('tool_calls', []):
             targets_hist[c['function']['name']] += 1
@@ -185,8 +206,9 @@ for row in ds:
     else:
         reasons['no_windows'] += 1
     if seen % 500 == 0:
+        pct = 100.0 * sum(spent.values()) / max(TOKEN_BUDGET, 1)
         print(f'{seen:6d} seen  {kept_traj:5d} traj  {kept_win:6d} windows  '
-              f'{time.time()-t0:5.0f}s', flush=True)
+              f'{pct:4.0f}% of budget  {time.time()-t0:5.0f}s', flush=True)
 
 train_f.close(); dev_f.close()
 print(f'\\ndone: {seen} rows seen, {kept_traj} trajectories, {kept_win} windows, '
@@ -208,6 +230,7 @@ if lengths:
     print(f'total training tokens: {sum(lengths)/1e6:.1f}M')
 print()
 print('target actions:', dict(targets_hist.most_common()))
+print('tokens per action:', {k: f'{v/1e6:.1f}M / {quota[k]/1e6:.1f}M' for k, v in spent.items()})
 print(f'\\ndistinct repos: {len(repos)}')
 for r, n in repos.most_common(12):
     print(f'  {r:45s} {n}')
@@ -223,7 +246,8 @@ code("""summary = {'dataset': DATASET, 'seen': seen, 'trajectories': kept_traj,
            'target_actions': dict(targets_hist), 'dev_repo_rows': dev_hits,
            'token_median': statistics.median(lengths) if lengths else None,
            'token_max': max(lengths) if lengths else None,
-           'token_total': sum(lengths) if lengths else 0}
+           'token_total': sum(lengths) if lengths else 0,
+           'tokens_per_action': spent, 'quota': quota, 'seed': SEED}
 json.dump(summary, open(f'{OUT_DIR}/summary.json', 'w'), indent=2)
 print(json.dumps({k: v for k, v in summary.items() if k != 'repos'}, indent=2)[:1200])
 print()
