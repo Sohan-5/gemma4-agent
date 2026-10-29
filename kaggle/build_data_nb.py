@@ -50,10 +50,16 @@ print(DATASET, '| max tokens', MAX_TOKENS, '| limit', LIMIT or 'all')""")
 md("## 2. Install\n`transformers` comes from the wheelhouse: the PyPI build does not know the `gemma4` architecture.")
 code("""import glob, os, subprocess, sys
 os.makedirs(OUT_DIR, exist_ok=True)
-WHEELS = '/kaggle/input/gemma-4-developer-agent-wheelhouse'
-whl = [w for w in glob.glob(WHEELS + '/**/*.whl', recursive=True)
+# The wheelhouse mounts at different paths depending on how it is attached, so find it
+# rather than hard-coding one (the same discovery build_lora_nb.py does).
+cands = glob.glob('/kaggle/input/**/transformers-*.whl', recursive=True)
+assert cands, ('wheelhouse not found under /kaggle/input; present: '
+               + str(sorted(os.listdir('/kaggle/input'))))
+WH = os.path.dirname(cands[0])
+print('wheelhouse:', WH)
+whl = [w for w in glob.glob(WH + '/*.whl')
        if os.path.basename(w).split('-')[0] in ('transformers', 'tokenizers', 'safetensors')]
-assert whl, 'wheelhouse not attached or empty: ' + WHEELS
+assert whl, 'no matching wheels in ' + WH
 print('installing:', sorted(os.path.basename(w) for w in whl))
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps'] + whl, check=True)
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'datasets'], check=True)
