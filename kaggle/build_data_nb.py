@@ -186,6 +186,9 @@ for m in ex['messages'][:8]:
 
 nb = nbf.v4.new_notebook()
 nb.cells = C
+# Without a kernelspec, Kaggle's papermill refuses the notebook before running a cell:
+# "No kernel name found in notebook and no override provided."
+nb.metadata = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}}
 out = ROOT / 'kaggle' / 'gemma4-data.ipynb'
 nbf.write(nb, str(out))
 
