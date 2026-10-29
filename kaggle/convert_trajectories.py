@@ -367,3 +367,89 @@ def tool_schemas():
         fn("get_status", "Remaining time and tool-call budget.", {}, []),
         fn("submit_patch", "Submit the patch and end the task.", {}, []),
     ]
+
+
+# ---------------------------------------------------------------------------------------
+# Windowing
+#
+# The trajectories are far longer than anything the model will ever see: median 44,336
+# tokens, p99 102,703, against a 32,768 serving ceiling. Capping at 16,384 kept 17 of
+# 34,269 rows.
+#
+# But length is not really the problem - the mismatch is. At inference the harness
+# compacts context every 15 events with a 14,336-token threshold, so the agent is *never*
+# shown a 44k history. Training on whole trajectories would fit a distribution that cannot
+# occur at test time.
+#
+# So we train the thing the model actually does: predict the next action given a recent
+# history. Each trajectory yields several (history -> next action) windows sized to the
+# compaction threshold, which both fixes the length problem and matches inference.
+# ---------------------------------------------------------------------------------------
+
+#: Below the harness's 14,336-token compaction threshold, leaving room for the completion.
+MAX_PROMPT_TOKENS = 12288
+
+
+def turn_groups(msgs):
+    """Split the body into [assistant, tool, tool, ...] groups.
+
+    A group is the atomic unit for trimming: dropping an assistant turn but keeping its
+    tool responses would leave responses answering nothing.
+    """
+    groups, i = [], 2                      # msgs[0] system, msgs[1] issue
+    while i < len(msgs):
+        if msgs[i]["role"] != "assistant":
+            return None                    # body must start each group with an assistant
+        g = [msgs[i]]
+        j = i + 1
+        while j < len(msgs) and msgs[j]["role"] == "tool":
+            g.append(msgs[j])
+            j += 1
+        groups.append(g)
+        i = j
+    return groups
+
+
+def make_windows(msgs, cost, max_prompt_tokens=MAX_PROMPT_TOKENS, max_per_traj=6):
+    """Yield {'messages', 'n_prompt', 'target_index'} windows.
+
+    `cost(message) -> int` is a token count; passed in so this stays tokenizer-agnostic
+    and testable without loading a model.
+
+    The final action is always included - it is the `submit_patch` turn, and finishing is
+    one of the behaviours we are trying to teach. The rest are spread evenly across the
+    trajectory rather than sampled randomly, so a rebuild reproduces the same set.
+    """
+    if len(msgs) < 3:
+        return
+    groups = turn_groups(msgs)
+    if not groups:
+        return
+
+    head = msgs[:2]
+    head_cost = sum(cost(m) for m in head)
+    group_cost = [sum(cost(m) for m in g) for g in groups]
+    act_cost = [cost(g[0]) for g in groups]
+
+    targets = [k for k, g in enumerate(groups) if g[0].get("tool_calls")]
+    if not targets:
+        return
+    if len(targets) > max_per_traj:
+        # evenly spaced, last always kept
+        step = (len(targets) - 1) / float(max_per_traj - 1) if max_per_traj > 1 else 0
+        idx = sorted({int(round(i * step)) for i in range(max_per_traj)} | {len(targets) - 1})
+        targets = [targets[i] for i in idx if i < len(targets)]
+
+    for k in targets:
+        budget = max_prompt_tokens - head_cost - act_cost[k]
+        if budget < 0:
+            continue                       # this single turn cannot fit; skip it
+        start, used = k, 0
+        while start > 0 and used + group_cost[start - 1] <= budget:
+            used += group_cost[start - 1]
+            start -= 1
+        prompt = head + [m for g in groups[start:k] for m in g]
+        yield {"messages": prompt + [groups[k][0]],
+               "n_prompt": len(prompt),
+               "target_index": k,
+               "truncated": start > 0}
