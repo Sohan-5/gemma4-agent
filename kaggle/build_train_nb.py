@@ -54,7 +54,6 @@ Do not start the full run until the projection is in front of you.""")
 
 md("## 1. Settings")
 code("""MODEL_NAME   = 'gemma-4-e4b-it-qat-w4a16-ct'
-DATA_PATH    = '/kaggle/input/gemma4-data/data/train.jsonl'
 
 LORA_RANK    = 16        # proven to load and serve; 128 is the competition ceiling
 LORA_ALPHA   = 32
@@ -87,10 +86,30 @@ subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', 'peft
 import torch, transformers, peft, torchao
 print('torch', torch.__version__, '| transformers', transformers.__version__)
 print('peft', peft.__version__, '| torchao', torchao.__version__)
-print('GPUs:', torch.cuda.device_count())""")
+n_gpu = torch.cuda.device_count()
+print('GPUs:', n_gpu)
+for i in range(n_gpu):
+    pr = torch.cuda.get_device_properties(i)
+    print(f'  {i}: {pr.name}  {pr.total_memory/1e9:.0f} GB')
+if n_gpu < 4:
+    print()
+    print('NOTE: this machine has', n_gpu, 'GPU(s), not the 4 the scoring machine uses.')
+    print('Throughput and the projection below describe THIS machine only.')
+""")
 
 md("## 3. Load the windows")
 code("""import json, random
+# Find the data rather than hard-code a mount path. This is the third time an assumed
+# /kaggle/input path has been wrong: the wheelhouse mounts under datasets/metric/..., and
+# a kernel output does not land where its slug suggests.
+hits = glob.glob('/kaggle/input/**/train.jsonl', recursive=True)
+assert hits, ('train.jsonl not found; /kaggle/input holds: '
+              + str(sorted(os.listdir('/kaggle/input'))))
+DATA_PATH = hits[0]
+CONVERTER = os.path.dirname(glob.glob('/kaggle/input/**/convert_trajectories.py',
+                                      recursive=True)[0])
+print('data     :', DATA_PATH)
+print('converter:', CONVERTER)
 rows = [json.loads(l) for l in open(DATA_PATH, encoding='utf-8')]
 random.Random(SEED).shuffle(rows)
 if SUBSET:
@@ -111,7 +130,7 @@ print('verified: no dev-repo window in the training set')""")
 md("## 4. Tokenize, masking everything but the target turn\nThe history is context to condition on, not text to imitate: training on it would teach the model to produce tool output that the harness supplies.")
 code("""from pathlib import Path
 from transformers import AutoTokenizer
-sys.path.insert(0, '/kaggle/input/gemma4-data')   # convert_trajectories.py travels with the data
+sys.path.insert(0, CONVERTER)   # convert_trajectories.py travels with the data
 import convert_trajectories as ct
 
 MODEL_PATH = Path(f'/kaggle/input/models/google/gemma-4/other/{MODEL_NAME}/2')
@@ -256,7 +275,6 @@ nb = nbf.v4.new_notebook()
 nb.cells = C
 nb.metadata = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}}
 out = ROOT / 'kaggle' / 'gemma4-train.ipynb'
-nbf.write(nb, str(out))
 
 import ast
 bad = 0
@@ -268,4 +286,7 @@ for i, c in enumerate(nb.cells):
     except SyntaxError as e:
         bad += 1
         print('CELL', i, 'SyntaxError:', e)
-print(f'{len(nb.cells)} cells, {bad} syntax errors -> {out}')
+if bad:
+    raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
+nbf.write(nb, str(out))
+print(f'{len(nb.cells)} cells, 0 syntax errors -> {out}')
