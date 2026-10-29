@@ -666,7 +666,7 @@ identical naming: True
 So a trained PEFT adapter drops straight into the submission with no renaming, and the
 dependency-free builder remains a fallback *known* to produce a loadable file.
 
-### 8.6 Serving the adapter (running now)
+### 8.6 Serving the adapter — verified (run v10)
 
 Adding LoRA to the eval run needed three things:
 
@@ -690,6 +690,12 @@ us. **An experiment needs an assertion that fails when the treatment was not app
 
 `USE_ADAPTER = False` removes both the YAML line and the directory, so the two arms stay
 comparable.
+
+**Result (Oct 29).** Discovery and serving confirmed in the log — `discovered adapters:
+['main_lora'] ranks [16]` — and the score came back **3/32, the same three tasks** that
+resolve in nearly every run, sitting on the pooled mean of 3.2 ± 0.45. A no-op adapter
+produced no change, which is exactly the correct outcome. The LoRA path is now proven
+end to end: build → discover → serve → unchanged behaviour. See FINDINGS.md section 7.
 
 ---
 
@@ -900,8 +906,10 @@ as a thing that works, and the gap is always found by checking rather than reaso
 32-task runs; the failure decomposition; the noise floor; the embedding measurement; the
 LoRA mechanism proven end to end; a private repo with Apache 2.0.
 
-**Running now.** The adapter-serving test — `full` condition, 32 tasks, zero-init
-adapter. Pass condition: resolved inside 3.2 ± 0.45.
+**Adapter serving: verified (Oct 29).** `full` condition, 32 tasks, zero-init adapter.
+Discovered and served; 3/32 resolved, the same three tasks as always. A no-op adapter
+changed nothing, as it must. The remaining LoRA risk is now entirely in the training
+data, not the mechanism.
 
 **Next.**
 

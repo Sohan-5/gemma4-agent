@@ -332,6 +332,57 @@ Note for training: the pinned image matters only for scoring. Training needs tra
 
 ---
 
+## 7. Adapter serving verified (run v10, Oct 29)
+
+The missing half of the LoRA claim. Section 6 proved we can *build* a loadable adapter;
+this proves the *harness* discovers and serves it.
+
+Setup: condition `full`, same 32 tasks, `USE_ADAPTER = True`. The adapter is the
+zero-init no-op from section 6, mounted from the `gemma4-lora` kernel output as a
+`kernel_source` (the eval kernel has no internet). `adapter: main_lora` on the root agent.
+
+**Discovery and serving confirmed in the log:**
+
+```
+adapter main_lora: rank 16 ['adapter_config.json', 'adapter_model.safetensors']
+discovered adapters: ['main_lora'] ranks [16]
+Server up: http://127.0.0.1:8000/v1
+```
+
+`discover_adapters` returned the adapter, so vLLM started with `enable_lora=True` and
+`max_lora_rank=16`. The guard `assert bool(adapter_map) == USE_ADAPTER` passed, which
+rules out the silent-no-op failure mode that cost us two runs on the `locate` skill.
+
+**Results, against the nearest no-adapter comparator (v6, same prompt, same tasks):**
+
+| | v6 full + repro | v10 full + zero-init adapter |
+| --- | --- | --- |
+| resolved | 3/32 | 3/32 |
+| patch touched gold file | 18 | 19 |
+| right place, wrong patch | 16 | 17 |
+| wrong place | 9 | 10 |
+| no patch | 4 | 2 |
+| harness errors | 0 | 0 |
+| skill invoked | 32/32 | 32/32 |
+| tool calls (median / max) | 13 / 28 | 14 / 27 |
+
+**The same three tasks resolved**: `fastapi_14077`, `requests_6644`, `rich_3006` - the
+set that resolves in almost every run. 3/32 sits on the pooled mean of 3.2 (sd 0.45).
+
+**Interpretation.** A zero-init adapter is a mathematical no-op (`B @ A = 0`), so the
+correct result is *no change*, and that is what we see. The serving path is doing nothing
+unexpected: no silent dropping of the adapter, and no mysterious shift in behaviour.
+
+**What this does and does not establish.** It establishes the plumbing: a rank-16 adapter
+built this way is discovered, loaded and served, and the submission format is right. It
+establishes nothing about whether a *trained* adapter will help - that is a separate
+question these runs cannot touch. Nor does an in-band result prove the adapter weights
+reached the forward pass; a correctly-served no-op and a silently-ignored adapter produce
+identical output by construction. The log lines above are the evidence that it was
+loaded; the score is the evidence that loading it broke nothing.
+
+---
+
 ## 5. Open questions
 
 - Does `locate` beat the model's own grep? (`no_skill` vs `full`, same 32 tasks)
