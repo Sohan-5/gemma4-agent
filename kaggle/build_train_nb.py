@@ -154,16 +154,18 @@ leak = {r['repo'] for r in rows if r['repo'].split('/')[-1].lower() in DEV}
 assert not leak, f'dev repo in training data: {leak}'
 print('verified: no dev-repo window in the training set')""")
 
-md("""## 4. Tokenize, supervising every assistant turn
+md("""## 4. Tokenize, supervising the assistant's own tokens
 
-For each assistant message we render the prefix before it and the prefix including it;
-the tokens between are its span and get real labels. Everything else stays `-100`:
-tool output is given to the model, not produced by it, and training on it would teach
-the model to invent results.
+Gemma 4's chat template is **not prefix-compositional**: an assistant message carrying
+both `content` and `tool_calls` renders its content *after* the following tool response.
+Diffing prefix renders therefore fails on 171 of 200 windows, and
+`return_assistant_tokens_mask` silently returns an all-zero mask because the template has
+no `{% generation %}` markers.
 
-The prefix-containment check is asserted rather than assumed - if the template ever
-stopped composing this way, the labels would silently point at the wrong tokens and the
-run would look fine.""")
+So we render once and find the spans in that string using the template's own markers:
+inside `<|turn>model` ... `<turn|>`, minus the nested `<|tool_response>` regions. Validated
+on CPU in `gemma4-maskcheck`, including a structural check that no supervised span
+overlaps tool output.""")
 code("""import time
 from pathlib import Path
 from transformers import AutoTokenizer
@@ -175,32 +177,57 @@ assert MODEL_PATH.exists(), f'Attach the model input: {MODEL_PATH}'
 tok = AutoTokenizer.from_pretrained(str(MODEL_PATH))
 TOOLS = ct.tool_schemas()
 
-def render(msgs, gen=False):
-    return tok.apply_chat_template(msgs, tools=TOOLS, tokenize=False,
-                                   add_generation_prompt=gen)
+TURN_OPEN, TURN_CLOSE = '<|turn>model', '<turn|>'
+TR_OPEN, TR_CLOSE = '<|tool_response>', '<tool_response|>'
 
-def n_tok(text):
-    return len(tok(text, add_special_tokens=False)['input_ids'])
+def assistant_char_spans(text):
+    # The model's own output: inside a model turn, outside any tool response.
+    spans, i = [], 0
+    while True:
+        a = text.find(TURN_OPEN, i)
+        if a < 0:
+            break
+        a = text.find(chr(10), a) + 1
+        b = text.find(TURN_CLOSE, a)
+        if b < 0:
+            b = len(text)            # window ends mid-turn: supervise to the end
+        cur, j = a, a
+        while True:
+            t = text.find(TR_OPEN, j)
+            if t < 0 or t >= b:
+                break
+            e = text.find(TR_CLOSE, t)
+            if e < 0 or e > b:
+                break
+            e += len(TR_CLOSE)
+            if t > cur:
+                spans.append((cur, t))
+            cur, j = e, e
+        if b > cur:
+            spans.append((cur, min(len(text), b + len(TURN_CLOSE))))
+        i = b + len(TURN_CLOSE)
+    return spans
 
 def encode(messages):
-    full = render(messages)
-    ids = tok(full, add_special_tokens=False)['input_ids']
+    text = tok.apply_chat_template(messages, tools=TOOLS, tokenize=False)
+    enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
+    ids, offs = enc['input_ids'], enc['offset_mapping']
     if len(ids) > MAX_SEQ:
         return None
+    spans = assistant_char_spans(text)
+    if not spans:
+        return None
     labels = [-100] * len(ids)
-    spans = 0
-    for k, m in enumerate(messages):
-        if m['role'] != 'assistant':
-            continue
-        pre, upto = render(messages[:k], gen=True), render(messages[:k + 1])
-        if not full.startswith(upto) or not upto.startswith(pre):
-            return None                      # template did not compose; skip, do not guess
-        a, b = n_tok(pre), n_tok(upto)
-        if not (0 <= a < b <= len(ids)):
-            return None
-        labels[a:b] = ids[a:b]
-        spans += 1
-    return (ids, labels) if spans else None
+    n = 0
+    for k, (cs, ce) in enumerate(offs):
+        if ce > cs and any(cs < se and ce > ss for ss, se in spans):
+            labels[k] = ids[k]
+            n += 1
+    return (ids, labels) if n else None
+
+probe = tok.apply_chat_template(rows[0]['messages'], tools=TOOLS, tokenize=False)
+for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
+    assert marker in probe, f'marker missing from the rendered text: {marker}'
 
 examples, skipped, t0 = [], 0, time.time()
 for i, r in enumerate(rows):
@@ -209,15 +236,11 @@ for i, r in enumerate(rows):
         skipped += 1
     else:
         examples.append(e)
-    if (i + 1) % 100 == 0:
-        print(f'  {len(examples)} encoded / {i+1} seen  {time.time()-t0:.0f}s', flush=True)
 assert examples, 'nothing encoded - check the chat template'
-
 tot = sum(len(i) for i, _ in examples)
 sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
-print(f'\\nencoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
-print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.2f}M supervised ({100.0*sup/tot:.1f}%)')
-print('(the single-target version of this notebook managed 4.0%)')""")
+print(f'encoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
+print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised ({100.0*sup/tot:.1f}%)')""")
 
 md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
 code("""import math
@@ -246,8 +269,13 @@ class LoRALinear(nn.Module):
         return out + (delta * self.scaling).to(out.dtype)
 
 torch.manual_seed(SEED)
+# run_compressed=False decompresses the w4a16 weights into ordinary bf16 nn.Linear layers.
+# Left compressed, each Linear keeps packed weights and a custom forward that does
+# `weight = self.weight` on a module that has no `.weight`, which is where the last run died.
+from transformers.utils.quantization_config import CompressedTensorsConfig
 model = AutoModelForCausalLM.from_pretrained(
-    str(MODEL_PATH), dtype=DTYPE, device_map='auto', low_cpu_mem_usage=True)
+    str(MODEL_PATH), dtype=DTYPE, device_map='auto', low_cpu_mem_usage=True,
+    quantization_config=CompressedTensorsConfig(run_compressed=False))
 model.config.use_cache = False
 
 SUFFIX = ('q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj')
@@ -269,10 +297,9 @@ n_tr = sum(p.numel() for p in trainable)
 n_all = sum(p.numel() for p in model.parameters())
 print(f'trainable params: {n_tr:,} of {n_all:,} ({100.0*n_tr/n_all:.3f}%)')
 assert n_tr > 0, 'nothing is trainable'
-model.gradient_checkpointing_enable()
-# Checkpointed segments need an input that requires grad, or the recomputed graph has
-# nothing to attach the LoRA gradients to.
-model.enable_input_require_grads()
+# use_reentrant=False removes the need for enable_input_require_grads: non-reentrant
+# checkpointing tracks the graph itself, so inputs need not require grad.
+model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
 print('vocab size:', model.config.get_text_config().vocab_size)""")
 
 md("""## 6. Train

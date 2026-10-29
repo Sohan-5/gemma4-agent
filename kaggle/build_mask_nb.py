@@ -176,13 +176,29 @@ print('\\n--- decoded UNsupervised tokens (first 500 chars) ---')
 print(tok.decode([i for i, l in zip(ids, labels) if l == -100])[:500])""")
 
 md("## 5. The checks that matter\nTool output must never be supervised, and the system prompt must never be supervised. Both are asserted over every window, not eyeballed on one.")
-code("""bad_tool = bad_sys = 0
+code("""def tool_regions(text):
+    # Character ranges of tool output, found structurally rather than by keyword.
+    out, i = [], 0
+    while True:
+        a = text.find(TR_OPEN, i)
+        if a < 0:
+            break
+        b = text.find(TR_CLOSE, a)
+        if b < 0:
+            break
+        out.append((a, b + len(TR_CLOSE)))
+        i = b + len(TR_CLOSE)
+    return out
+
+bad_tool = bad_sys = 0
 for r, ids, labels, text, spans in kept:
-    dec = tok.decode([i for i, l in zip(ids, labels) if l != -100])
-    # Tool output is given to the model, not produced by it.
-    if 'response:' in dec and TR_OPEN in text:
+    # A keyword check ('response:' in the decoded labels) flagged 1/400, but an assistant
+    # can legitimately write that string. Check the geometry instead: does any supervised
+    # span overlap a tool-output region at all?
+    regions = tool_regions(text)
+    if any(ss < re_ and se > rs for ss, se in spans for rs, re_ in regions):
         bad_tool += 1
-    # The system prompt is instruction, not a target.
+    dec = tok.decode([i for i, l in zip(ids, labels) if l != -100])
     if 'You fix one issue in the Python repository' in dec:
         bad_sys += 1
 print(f'windows where tool output leaked into the labels : {bad_tool} / {len(kept)}')
