@@ -1,12 +1,31 @@
-"""Regenerate kaggle/gemma4-maskcheck.ipynb - a CPU-only diagnostic for label masking.
+"""Regenerate kaggle/gemma4-maskcheck.ipynb - CPU-only validation of the label masking.
 
-The training smoke run encoded 62 of 400 windows: 84.5% were skipped by the
-prefix-containment check that locates each assistant turn's token span. That is a
-tokenizer/template question, not a GPU question, so it belongs on a free CPU kernel
-rather than inside a run that bills at 2x.
+Run from the project root: python kaggle/build_mask_nb.py
 
-This notebook answers exactly one thing: for each window, why did the span search fail,
-and what do the renderings actually look like at the first mismatch.
+### Why this exists
+
+The training run must supervise the assistant's own tokens and nothing else. The first
+attempt located each assistant turn by rendering the prefix before it and the prefix
+including it, and taking the tokens between. That failed on 171 of 200 windows.
+
+The diagnostic showed why, and it is not a bug that can be patched: **Gemma 4's chat
+template is not prefix-compositional.** An assistant message carrying both `content` and
+`tool_calls` renders its content *after* the following tool response, so
+`render(messages[:k+1])` is not a prefix of `render(messages)`:
+
+    render(:k+1)  ... <tool_call|>  Let me analyze ...        <|tool_response>
+    render(all)   ... <tool_call|>  <|tool_response>response:write_file{...}<tool_response|>Let me analyze ...
+
+`return_assistant_tokens_mask=True` is no help either: the template has no
+`{% generation %}` markers, so the mask comes back all zeros while the call "succeeds".
+
+### What replaces it
+
+Render once, then find the assistant spans in that single string using the template's own
+markers - `<|turn>model` ... `<turn|>` - and subtract the `<|tool_response>` regions
+nested inside them. Character offsets map to tokens through `return_offsets_mapping`.
+
+This notebook validates that masking on CPU before any of it costs GPU quota.
 """
 import nbformat as nbf
 import pathlib
@@ -16,13 +35,20 @@ C = []
 md = lambda s: C.append(nbf.v4.new_markdown_cell(s))
 code = lambda s: C.append(nbf.v4.new_code_cell(s))
 
-md("""# Mask diagnostic (CPU, free)
+md("""# Mask validation (CPU, free)
 
-The training run supervises every assistant turn by rendering the prefix before it and the
-prefix including it, then taking the tokens between. 338 of 400 windows failed that check.
+Supervise the assistant's own tokens, nothing else - and prove it before spending GPU
+quota. Attach the `gemma4-data` kernel, the wheelhouse and the E4B model.
 
-This notebook finds out why, on CPU, costing no GPU quota. Attach the `gemma4-data`
-kernel, the wheelhouse and the E4B model.""")
+**Why not the obvious approach.** Rendering prefixes and diffing them failed on 171 of
+200 windows: Gemma 4's template renders an assistant message's `content` *after* the tool
+response that follows it, so a prefix render is not a prefix of the full render.
+`return_assistant_tokens_mask` is worse than useless here - the template has no
+`{% generation %}` markers, so it returns an all-zero mask without raising.
+
+**What we do instead.** Render once; locate `<|turn>model` ... `<turn|>` spans in that
+string; subtract the `<|tool_response>` ... `<tool_response|>` regions nested inside;
+map characters to tokens with `return_offsets_mapping`.""")
 
 md("## 1. Install and load")
 code("""import glob, os, shutil, subprocess, sys
@@ -56,69 +82,115 @@ tok = AutoTokenizer.from_pretrained(MODEL)
 TOOLS = ct.tool_schemas()
 rows = [json.loads(l) for l in open(DATA, encoding='utf-8')]
 random.Random(0).shuffle(rows)
-rows = rows[:200]
-print('model:', MODEL)
 print('windows:', len(rows), '| vocab:', tok.vocab_size)""")
 
-md("## 2. Why does the span search fail?\nCount the reasons rather than guessing at one.")
-code("""import collections
-def render(msgs, gen=False):
-    return tok.apply_chat_template(msgs, tools=TOOLS, tokenize=False,
-                                   add_generation_prompt=gen)
+md("## 2. The masking\nMarkers are taken from the rendered text, not assumed: the cell below asserts each one occurs before relying on it.")
+code("""TURN_OPEN  = '<|turn>model'
+TURN_CLOSE = '<turn|>'
+TR_OPEN    = '<|tool_response>'
+TR_CLOSE   = '<tool_response|>'
 
-reasons = collections.Counter()
-first_bad = None
-for r in rows:
-    msgs = r['messages']
-    full = render(msgs)
-    ok = True
-    for k, m in enumerate(msgs):
-        if m['role'] != 'assistant':
-            continue
-        pre, upto = render(msgs[:k], gen=True), render(msgs[:k + 1])
-        if not full.startswith(upto):
-            reasons['upto_not_prefix_of_full'] += 1
-            if first_bad is None:
-                first_bad = ('upto', msgs, k, full, pre, upto)
-            ok = False
+probe = tok.apply_chat_template(rows[0]['messages'], tools=TOOLS, tokenize=False)
+for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
+    assert marker in probe, f'marker not found in rendered text: {marker}'
+print('all four markers present')
+
+def assistant_char_spans(text):
+    \"\"\"[(start, end)] of the model's own output: inside a model turn, outside tool responses.\"\"\"
+    spans, i = [], 0
+    while True:
+        a = text.find(TURN_OPEN, i)
+        if a < 0:
             break
-        if not upto.startswith(pre):
-            reasons['pre_not_prefix_of_upto'] += 1
-            if first_bad is None:
-                first_bad = ('pre', msgs, k, full, pre, upto)
-            ok = False
+        a = text.find(chr(10), a) + 1                 # skip the role line
+        b = text.find(TURN_CLOSE, a)
+        if b < 0:
             break
-    reasons['clean' if ok else 'failed'] += 1
-print(dict(reasons))""")
+        # subtract tool responses nested inside this turn
+        cur, j = a, a
+        while True:
+            t = text.find(TR_OPEN, j)
+            if t < 0 or t >= b:
+                break
+            e = text.find(TR_CLOSE, t)
+            if e < 0 or e > b:
+                break
+            e += len(TR_CLOSE)
+            if t > cur:
+                spans.append((cur, t))
+            cur, j = e, e
+        if b > cur:
+            spans.append((cur, b + len(TURN_CLOSE)))   # include the closer: teaches stopping
+        i = b + len(TURN_CLOSE)
+    return spans
 
-md("## 3. Look at the first mismatch\nPrint the point where the two renderings diverge; the cause is usually visible in 200 characters.")
-code("""kind, msgs, k, full, pre, upto = first_bad
-print('failing check :', kind, '| assistant message index', k, 'of', len(msgs))
-print('roles up to it:', [m['role'] for m in msgs[:k+2]])
-a = upto if kind == 'upto' else pre
-b = full if kind == 'upto' else upto
-i = next((j for j in range(min(len(a), len(b))) if a[j] != b[j]), min(len(a), len(b)))
-print(f'\\ndiverges at char {i} (len a={len(a)}, len b={len(b)})')
-print('\\n--- a (the shorter render) around the split ---')
-print(repr(a[max(0, i-200):i+200]))
-print('\\n--- b (the longer render) around the split ---')
-print(repr(b[max(0, i-200):i+200]))""")
+def encode(messages, max_seq=14336):
+    text = tok.apply_chat_template(messages, tools=TOOLS, tokenize=False)
+    enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
+    ids, offs = enc['input_ids'], enc['offset_mapping']
+    if len(ids) > max_seq:
+        return None, 'too_long'
+    spans = assistant_char_spans(text)
+    if not spans:
+        return None, 'no_spans'
+    labels = [-100] * len(ids)
+    n = 0
+    for k, (s, e) in enumerate(offs):
+        if e > s and any(s < se and e > ss for ss, se in spans):
+            labels[k] = ids[k]
+            n += 1
+    if not n:
+        return None, 'no_tokens'
+    return (ids, labels, text, spans), None""")
 
-md("## 4. What does one rendered turn look like?\nThe template's own markers decide how a span can be located at all.")
-code("""m2 = rows[0]['messages']
-print('--- head of the full render ---')
-print(repr(render(m2)[:700]))
-print('\\n--- with add_generation_prompt on a 2-message prefix ---')
-print(repr(render(m2[:2], gen=True)[-300:]))
-print('\\n--- does the template expose an assistant mask? ---')
-try:
-    out = tok.apply_chat_template(m2, tools=TOOLS, tokenize=True,
-                                  return_assistant_tokens_mask=True, return_dict=True)
-    mask = out.get('assistant_masks')
-    print('assistant_masks present:', mask is not None,
-          '| supervised share:', (sum(mask)/len(mask)) if mask else None)
-except Exception as e:
-    print('return_assistant_tokens_mask unsupported:', type(e).__name__, str(e)[:200])""")
+md("## 3. Does it work, and on how much of the data?")
+code("""import collections, time
+reasons, shares, kept = collections.Counter(), [], []
+t0 = time.time()
+for r in rows[:400]:
+    out, why = encode(r['messages'])
+    if out is None:
+        reasons[why] += 1
+        continue
+    ids, labels, text, spans = out
+    shares.append(sum(1 for x in labels if x != -100) / len(ids))
+    kept.append((r, ids, labels, text, spans))
+print(f'{len(kept)} of 400 encoded in {time.time()-t0:.0f}s')
+print('skipped:', dict(reasons) or 'none')
+if shares:
+    shares.sort()
+    print(f'supervised share: median {shares[len(shares)//2]:.1%}  '
+          f'min {shares[0]:.1%}  max {shares[-1]:.1%}')
+print('(prefix-diff approach: 29 of 200, 12.6% supervised on the few that passed)')""")
+
+md("## 4. Prove the mask covers the right text\nA share that looks plausible is not evidence. Decode what is supervised and check it against what must never be.")
+code("""r, ids, labels, text, spans = kept[0]
+sup = [i for i, l in zip(ids, labels) if l != -100]
+print('--- decoded supervised tokens (first 900 chars) ---')
+print(tok.decode(sup)[:900])
+print('\\n--- decoded UNsupervised tokens (first 500 chars) ---')
+print(tok.decode([i for i, l in zip(ids, labels) if l == -100])[:500])""")
+
+md("## 5. The checks that matter\nTool output must never be supervised, and the system prompt must never be supervised. Both are asserted over every window, not eyeballed on one.")
+code("""bad_tool = bad_sys = 0
+for r, ids, labels, text, spans in kept:
+    dec = tok.decode([i for i, l in zip(ids, labels) if l != -100])
+    # Tool output is given to the model, not produced by it.
+    if 'response:' in dec and TR_OPEN in text:
+        bad_tool += 1
+    # The system prompt is instruction, not a target.
+    if 'You fix one issue in the Python repository' in dec:
+        bad_sys += 1
+print(f'windows where tool output leaked into the labels : {bad_tool} / {len(kept)}')
+print(f'windows where the system prompt leaked           : {bad_sys} / {len(kept)}')
+assert bad_sys == 0, 'system prompt is being trained on'
+assert bad_tool == 0, 'tool output is being trained on'
+
+# Every supervised region should be inside a model turn.
+r, ids, labels, text, spans = kept[0]
+for s, e in spans[:6]:
+    print(f'  span {s:6d}-{e:6d}  {text[s:s+70]!r}')
+print('\\nMASKING OK')""")
 
 nb = nbf.v4.new_notebook()
 nb.cells = C
