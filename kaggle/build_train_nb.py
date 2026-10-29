@@ -77,22 +77,43 @@ SUBSET       = 400       # windows to encode; 0 = all (encoding is not free)
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
-md("## 2. Install from the wheelhouse\nNo internet. `compressed_tensors` is required to load a w4a16 checkpoint and the first version of this notebook filtered it out.")
-code("""import glob, os, subprocess, sys
+md("""## 2. Install from the wheelhouse
+
+No internet. Install **every** wheel, the way the eval notebook does, rather than a
+hand-picked subset: `--no-deps` on a subset silently omits transitive dependencies, which
+cost two runs here (`compressed_tensors` missing, then its own `loguru` missing). The
+wheelhouse is self-contained, so installing all of it cannot be short of anything.""")
+code("""import glob, os, shutil, subprocess, sys
+from pathlib import Path
+os.environ.update({'TRANSFORMERS_NO_TF': '1', 'TRANSFORMERS_NO_FLAX': '1',
+                   'TRANSFORMERS_OFFLINE': '1',
+                   'PYTORCH_CUDA_ALLOC_CONF': 'expandable_segments:True'})
+
 cands = glob.glob('/kaggle/input/**/transformers-*.whl', recursive=True)
 assert cands, ('wheelhouse not found under /kaggle/input; present: '
                + str(sorted(os.listdir('/kaggle/input'))))
-WH = os.path.dirname(cands[0])
-NEED = ('transformers', 'tokenizers', 'safetensors', 'compressed_tensors')
-whl = [w for w in glob.glob(WH + '/*.whl')
-       if os.path.basename(w).split('-')[0] in NEED]
-got = {os.path.basename(w).split('-')[0] for w in whl}
-assert got == set(NEED), f'missing from wheelhouse: {set(NEED) - got}'
+WH = Path(os.path.dirname(cands[0]))
 print('wheelhouse:', WH)
-print('installing:', sorted(os.path.basename(w) for w in whl))
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps'] + whl, check=True)
 
-import torch, transformers, compressed_tensors
+# Same preparation the eval notebook uses: drop cutlass, restore the local-version tag on
+# cu128 wheels so pip accepts them.
+tmp = Path('/tmp/wheelhouse'); tmp.mkdir(parents=True, exist_ok=True)
+for w in WH.glob('*.whl'):
+    if 'cutlass' in w.name.lower():
+        continue
+    name = w.name.replace('cu128', '+cu128') if ('cu128' in w.name and '+' not in w.name) else w.name
+    t = tmp / name
+    if not t.exists():
+        try: os.symlink(w, t)
+        except OSError: shutil.copyfile(w, t)
+wheels = sorted(str(w) for w in tmp.glob('*.whl'))
+print('installing', len(wheels), 'wheels')
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps',
+                '--force-reinstall', *wheels], check=True)
+
+import importlib
+importlib.invalidate_caches()
+import torch, transformers, compressed_tensors, loguru
 print('torch', torch.__version__, '| transformers', transformers.__version__)
 n_gpu = torch.cuda.device_count()
 print('GPUs:', n_gpu)
