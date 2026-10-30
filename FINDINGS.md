@@ -643,3 +643,40 @@ sequence. The four cards buy memory, not speed.
 The structural problem is that cost scales with *total* tokens while only ~3% are supervised.
 `gemma4-maskcheck` v6 measures the density curve over all 2,725 windows to decide this on
 numbers rather than arithmetic.
+
+### 11a. The measured density curve (gemma4-maskcheck v7)
+
+All 2,725 windows tokenised on CPU. 24.56M tokens total, 0.703M supervised (2.9%).
+Windows sorted by supervised density, densest first; wall and quota at the measured
+380 tok/s, quota at 2x:
+
+| windows | total tok | sup tok | share | wall h | quota h | % of signal |
+| --- | --- | --- | --- | --- | --- | --- |
+| 272 | 1.05M | 0.196M | 18.7% | 0.8 | 1.5 | 28% |
+| 545 | 3.67M | 0.434M | 11.8% | 2.7 | 5.4 | 62% |
+| 817 | 5.89M | 0.530M | 9.0% | 4.3 | 8.6 | 75% |
+| 1090 | 8.00M | 0.583M | 7.3% | 5.8 | 11.7 | 83% |
+| 1362 | 10.71M | 0.620M | 5.8% | 7.8 | 15.7 | 88% |
+| 2043 | 17.63M | 0.672M | 3.8% | 12.9 | 25.8 | 96% |
+| 2725 | 24.56M | 0.703M | 2.9% | 18.0 | 35.9 | 100% |
+
+The curve is sharply convex: **20% of the windows carry 62% of the supervised tokens at 15%
+of the cost.** The last 25% of the signal costs 23 quota-hours.
+
+**Known bias, to be stated in the paper.** Density selection is not a neutral subsample.
+A window is dense because its assistant text is large relative to its tool output, which
+favours chatty reasoning and short tool results, and disfavours windows whose action follows
+a long file read. Whether that shifts what the adapter learns is not measured. A stratified
+variant - all of the densest decile plus a random sample of the rest - would cost more and
+is the obvious follow-up if the dense-only adapter underperforms.
+
+### 11b. Native tool-call syntax confirmed in the training labels
+
+With `dictify_args` in place, the decoded supervised tokens now read
+
+```
+<|tool_call>call:read_file{filepath:<|"|>/workspace/setup.py<|"|>}<tool_call|>
+```
+
+which is the surface vLLM's `gemma4` parser expects. Masking still passes 0/400 on both
+leak checks.
