@@ -560,3 +560,86 @@ Dev-repo rows excluded: 13 of 4,427 seen (v3 measured the full-stream rate at 73
 Kaggle GPU quota is ~30 hours **per week, resetting weekly**, not a project total.
 L4x4 bills at 2x, so ~15 real L4 hours per week. A full 129-task E4B run is ~4-6
 quota-hours (estimate), so a complete 2x2 ablation fits inside one week.
+
+## 10. Masking verified; a brace discrepancy in the tool-call surface (Oct 29)
+
+**Masking is correct.** `gemma4-maskcheck` v4, CPU, 400 windows from the 2,725-window
+training set: 400 of 400 encoded (the prefix-diff approach managed 29 of 200), supervised
+share median 1.0% / min 0.3% / max 27.0%, and the two checks that matter both pass
+structurally rather than by keyword:
+
+```
+windows where tool output leaked into the labels : 0 / 400
+windows where the system prompt leaked           : 0 / 400
+```
+
+The tool-output check compares character geometry - does any supervised span overlap any
+`<|tool_response>` ... `<tool_response|>` region - which retires the earlier keyword check
+that flagged 1/400 on an assistant legitimately writing the string `response:`.
+
+**Open question, not yet resolved.** The decoded labels read
+
+```
+<|tool_call>call:read_file{{"filepath": "/workspace/setup.py"}}<tool_call|>
+```
+
+with **two** brace pairs. The converter emits `arguments` as a JSON string
+(`convert_trajectories.py`, `json.dumps(new_args)`), following the OpenAI convention the
+source trajectories use. If Gemma 4's template writes its own `{ }` around the arguments and
+expects a dict, the string form nests one pair too deep, and training would teach a tool-call
+syntax that vLLM's `gemma4` parser does not accept - visible at inference only as malformed
+tool calls. `gemma4-maskcheck` v5 renders the same call with a string and with a dict and
+prints both, so the template answers this instead of us inferring it.
+
+This does not invalidate the v9 training smoke run, whose only purpose is a measured
+tokens/sec figure; token counts are unchanged by one brace pair.
+
+### 10a. The brace question, answered: Gemma 4 tool calls are not JSON
+
+`gemma4-maskcheck` v5 rendered the identical `read_file` call both ways:
+
+```
+arguments = JSON string : <|tool_call>call:read_file{{"filepath": "/workspace/setup.py", "start_line": 1}}<tool_call|>
+arguments = dict        : <|tool_call>call:read_file{filepath:<|"|>/workspace/setup.py<|"|>,start_line:1}<tool_call|>
+same rendering? False
+```
+
+Gemma 4's native tool-call surface uses **dedicated string-delimiter tokens** `<|"|>`, bare
+unquoted keys and no spaces. It is not JSON. Handing the template the OpenAI-style JSON
+string that the source trajectories carry makes it emit correct JSON nested inside its own
+braces - a surface vLLM's `gemma4` parser never sees.
+
+Training the full set on the JSON form would have cost 37 quota-hours teaching the model a
+tool-call syntax that cannot be parsed at inference, and the only symptom would have been
+malformed tool calls with nothing pointing back here.
+
+Fix: `ct.dictify_args(messages)` parses arguments back to dicts at render time; the stored
+dataset keeps the portable string form. Both notebooks now route every render through it and
+assert on the rendered text that `<|"|>` is present and `{{"` is not, so this cannot regress
+silently.
+
+## 11. First measured training throughput (Oct 29)
+
+`gemma4-train` v9, 25 steps on 400 windows, 4x NVIDIA L4, rank-16 LoRA on 258 modules
+(34.9M of 8.10B params trainable, 0.431%), seq up to 14,336, accum 8, gradient checkpointing,
+supervised-position-only logits:
+
+```
+step    1/25  loss 4.9223      375 tok/s
+step   25/25  loss 2.3051      380 tok/s
+25 steps, 1.86M tokens, 81.6 min, 380 tok/s
+```
+
+Loss fell 4.92 -> 2.31 over 25 steps, so the loop learns. **380 tokens/sec measured.**
+
+Projection for the full 2,725-window set at that rate: 25.5M tokens, **18.6 h wall, 37.2 h
+quota** (GPU kernels bill at 2x). That exceeds the entire 30 h weekly ceiling, let alone the
+~19 h left this week, so the full set at this configuration is not affordable.
+
+Why it is slow: `device_map='auto'` is pipeline-parallel with no pipelining, so one of the
+four L4s computes at a time; gradient checkpointing recomputes the forward pass; batch is one
+sequence. The four cards buy memory, not speed.
+
+The structural problem is that cost scales with *total* tokens while only ~3% are supervised.
+`gemma4-maskcheck` v6 measures the density curve over all 2,725 windows to decide this on
+numbers rather than arithmetic.

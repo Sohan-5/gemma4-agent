@@ -85,15 +85,37 @@ random.Random(0).shuffle(rows)
 print('windows:', len(rows), '| vocab:', tok.vocab_size)""")
 
 md("## 2. The masking\nMarkers are taken from the rendered text, not assumed: the cell below asserts each one occurs before relying on it.")
-code("""TURN_OPEN  = '<|turn>model'
+code("""# Gemma 4 renders tool-call arguments in its own syntax - {k:<|"|>v<|"|>} - so the template
+# needs a dict. Given the OpenAI-style JSON string the trajectories carry it emits
+# {{"k": "v"}} instead: correct JSON inside the template's own braces, a surface vLLM's
+# gemma4 parser never sees. Defined here rather than imported, because the attached
+# converter copy is frozen in the gemma4-data kernel output.
+def dictify_args(messages):
+    out = []
+    for m in messages:
+        calls = m.get('tool_calls')
+        if not calls:
+            out.append(m); continue
+        m = dict(m)
+        m['tool_calls'] = [dict(c, function=dict(c['function'],
+                                arguments=json.loads(c['function']['arguments'])
+                                          if isinstance(c['function']['arguments'], str)
+                                          else c['function']['arguments']))
+                           for c in calls]
+        out.append(m)
+    return out
+
+TURN_OPEN  = '<|turn>model'
 TURN_CLOSE = '<turn|>'
 TR_OPEN    = '<|tool_response>'
 TR_CLOSE   = '<tool_response|>'
 
-probe = tok.apply_chat_template(rows[0]['messages'], tools=TOOLS, tokenize=False)
+probe = tok.apply_chat_template(dictify_args(rows[0]['messages']), tools=TOOLS, tokenize=False)
 for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
     assert marker in probe, f'marker not found in rendered text: {marker}'
-print('all four markers present')
+assert '<|"|>' in probe, 'tool-call arguments are not rendering in Gemma 4 native syntax'
+assert '{{"' not in probe, 'arguments rendered as JSON inside the template braces - see ct.dictify_args'
+print('all four markers present; tool calls in native syntax')
 
 def assistant_char_spans(text):
     \"\"\"[(start, end)] of the model's own output: inside a model turn, outside tool responses.\"\"\"
@@ -129,7 +151,7 @@ def assistant_char_spans(text):
     return spans
 
 def encode(messages, max_seq=14336):
-    text = tok.apply_chat_template(messages, tools=TOOLS, tokenize=False)
+    text = tok.apply_chat_template(dictify_args(messages), tools=TOOLS, tokenize=False)
     enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids, offs = enc['input_ids'], enc['offset_mapping']
     if len(ids) > max_seq:
@@ -211,6 +233,76 @@ r, ids, labels, text, spans = kept[0]
 for s, e in spans[:6]:
     print(f'  span {s:6d}-{e:6d}  {text[s:s+70]!r}')
 print('\\nMASKING OK')""")
+
+md("""## 6. Is the tool-call surface the one vLLM will parse?
+
+The decoded labels show `call:read_file{{"filepath": ...}}` - **two** brace pairs. That is
+what you get if the template writes its own `{ }` around the arguments and we hand it a
+pre-serialised JSON *string* instead of a dict. If so, training teaches the model a syntax
+one brace deeper than the parser expects, and every tool call at inference is malformed.
+
+Render the same call both ways and read the answer off the template, rather than guessing.""")
+code("""CALL = {'name': 'read_file', 'args': {'filepath': '/workspace/setup.py', 'start_line': 1}}
+
+def render(arguments):
+    msgs = [{'role': 'user', 'content': 'fix it'},
+            {'role': 'assistant', 'content': '',
+             'tool_calls': [{'id': 'c0', 'type': 'function',
+                             'function': {'name': CALL['name'], 'arguments': arguments}}]}]
+    return tok.apply_chat_template(msgs, tools=TOOLS, tokenize=False)
+
+import json as _json
+as_str  = render(_json.dumps(CALL['args']))   # what the converter emits today
+as_dict = render(CALL['args'])                # arguments as a real dict
+
+def slice_call(t):
+    a = t.find('<|tool_call>')
+    b = t.find('<tool_call|>', a)
+    return t[a:b + len('<tool_call|>')] if a >= 0 else '(no tool_call markers)'
+
+print('arguments = JSON string :', slice_call(as_str))
+print('arguments = dict        :', slice_call(as_dict))
+print()
+print('same rendering?', slice_call(as_str) == slice_call(as_dict))""")
+
+md("""## 7. What does the learning signal cost?
+
+The smoke run measured **380 tokens/sec** on 4x L4. The cost of a training run is set by
+*total* tokens, but only the supervised ones teach anything, and those are ~3% here - these
+trajectories are almost entirely tool output.
+
+So the question is not "how many windows" but "how much supervised signal per token paid
+for". Sort the windows by supervised density and read the trade-off off the data: taking the
+densest windows first, how much of the signal survives how much of the bill?""")
+code("""RATE = 380.0          # measured, gemma4-train v9, 4x L4
+QUOTA_MULT = 2.0      # Kaggle bills GPU kernels at 2x
+
+prof = []
+for r in rows:                     # the whole set, not a sample
+    out, why = encode(r['messages'])
+    if out is None:
+        continue
+    ids, labels, _, _ = out
+    prof.append((sum(1 for x in labels if x != -100), len(ids)))
+print(f'{len(prof)} windows encoded of {len(rows)}')
+
+tot = sum(n for _, n in prof)
+sup = sum(s for s, _ in prof)
+print(f'total {tot/1e6:.2f}M tokens | supervised {sup/1e6:.3f}M ({sup/tot:.1%})')
+print(f'everything: {tot/RATE/3600:.1f} h wall, {tot/RATE/3600*QUOTA_MULT:.1f} h quota')
+
+prof.sort(key=lambda p: -p[0] / p[1])          # densest first
+print()
+print(f'{"windows":>8} {"total tok":>10} {"sup tok":>9} {"share":>6} {"wall h":>7} {"quota h":>8} {"% signal":>9}')
+ct_, cs = 0, 0
+rowsout = []
+for k, (s_, n_) in enumerate(prof, 1):
+    ct_ += n_; cs += s_
+    rowsout.append((k, ct_, cs))
+for frac in (0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0):
+    k, ct2, cs2 = rowsout[int(len(rowsout) * frac) - 1]
+    w = ct2 / RATE / 3600
+    print(f'{k:>8} {ct2/1e6:>9.2f}M {cs2/1e6:>8.3f}M {cs2/ct2:>5.1%} {w:>7.1f} {w*QUOTA_MULT:>8.1f} {cs2/sup:>8.0%}')""")
 
 nb = nbf.v4.new_notebook()
 nb.cells = C

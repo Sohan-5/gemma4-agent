@@ -177,6 +177,26 @@ assert MODEL_PATH.exists(), f'Attach the model input: {MODEL_PATH}'
 tok = AutoTokenizer.from_pretrained(str(MODEL_PATH))
 TOOLS = ct.tool_schemas()
 
+# Gemma 4 renders tool-call arguments in its own syntax - {k:<|"|>v<|"|>} - so the template
+# needs a dict. Given the OpenAI-style JSON string the trajectories carry it emits
+# {{"k": "v"}} instead: correct JSON inside the template's own braces, a surface vLLM's
+# gemma4 parser never sees. Defined here rather than imported, because the attached
+# converter copy is frozen in the gemma4-data kernel output.
+def dictify_args(messages):
+    out = []
+    for m in messages:
+        calls = m.get('tool_calls')
+        if not calls:
+            out.append(m); continue
+        m = dict(m)
+        m['tool_calls'] = [dict(c, function=dict(c['function'],
+                                arguments=json.loads(c['function']['arguments'])
+                                          if isinstance(c['function']['arguments'], str)
+                                          else c['function']['arguments']))
+                           for c in calls]
+        out.append(m)
+    return out
+
 TURN_OPEN, TURN_CLOSE = '<|turn>model', '<turn|>'
 TR_OPEN, TR_CLOSE = '<|tool_response>', '<tool_response|>'
 
@@ -209,7 +229,7 @@ def assistant_char_spans(text):
     return spans
 
 def encode(messages):
-    text = tok.apply_chat_template(messages, tools=TOOLS, tokenize=False)
+    text = tok.apply_chat_template(dictify_args(messages), tools=TOOLS, tokenize=False)
     enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
     ids, offs = enc['input_ids'], enc['offset_mapping']
     if len(ids) > MAX_SEQ:
@@ -225,9 +245,14 @@ def encode(messages):
             n += 1
     return (ids, labels) if n else None
 
-probe = tok.apply_chat_template(rows[0]['messages'], tools=TOOLS, tokenize=False)
+probe = tok.apply_chat_template(dictify_args(rows[0]['messages']), tools=TOOLS, tokenize=False)
 for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
     assert marker in probe, f'marker missing from the rendered text: {marker}'
+# Gemma 4 renders tool-call arguments in its own syntax, not JSON. If this fires, the
+# template was handed a JSON string and is emitting `{{"k": "v"}}` - a surface vLLM's
+# gemma4 parser never sees. See ct.dictify_args.
+assert '<|"|>' in probe, 'tool-call arguments are not in Gemma 4 native syntax'
+assert '{{"' not in probe, 'arguments rendered as JSON inside the template braces'
 
 examples, skipped, t0 = [], 0, time.time()
 for i, r in enumerate(rows):

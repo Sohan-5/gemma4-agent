@@ -480,3 +480,31 @@ def make_windows(msgs, cost, max_prompt_tokens=MAX_PROMPT_TOKENS, max_per_traj=6
                "n_prompt": len(prompt),
                "target_index": k,
                "truncated": start > 0}
+
+
+def dictify_args(messages):
+    """Hand the chat template dicts, not JSON strings, for tool-call arguments.
+
+    Gemma 4 renders arguments in its own syntax - `{filepath:<|"|>/workspace/x.py<|"|>}`,
+    with dedicated string-delimiter tokens and bare keys - so the template needs a dict.
+    Given the OpenAI-style JSON string the source trajectories carry, it emits
+    `{{"filepath": "/workspace/x.py"}}` instead: correct JSON nested inside the template's
+    own braces, and a surface vLLM's `gemma4` parser never sees. Measured both ways in
+    gemma4-maskcheck v5.
+
+    The stored dataset keeps the OpenAI string form, which is the portable one; this
+    converts at render time.
+    """
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls")
+        if not calls:
+            out.append(m)
+            continue
+        m = dict(m)
+        m["tool_calls"] = [
+            dict(c, function=dict(c["function"],
+                                  arguments=_loads(c["function"]["arguments"])))
+            for c in calls]
+        out.append(m)
+    return out
