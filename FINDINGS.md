@@ -720,3 +720,63 @@ than silently succeeding at nothing. 69.8 MB leaves the 3 GiB submission limit u
 means the model has learned the tool-call *syntax*, which is highly predictable boilerplate
 and was lever 2's first stated goal. It says nothing about resolve rate. Only a paired
 129-task evaluation does, and that has not run.
+
+## 13. The adapter makes the agent worse, and the mechanism is measurable (Oct 31)
+
+`gemma4-agent-dev-eval` v11: trained adapter, `full` condition, the same fixed 32-task
+subset as the v6 baseline. Paired, same tasks, same sampling config.
+
+| | baseline v6 | LoRA v11 |
+| --- | --- | --- |
+| resolved | 3 / 32 | **0 / 32** |
+| produced any patch | 28 / 32 | **6 / 32** |
+| touched the gold file | 18 / 32 | **1 / 32** |
+| mean tool calls | 15.0 | 28.2 |
+| mean seconds | 115 | 317 |
+
+Failure bands:
+
+```
+baseline: right_place_wrong_patch 16, wrong_place 9, no_patch 4, resolved 3
+lora    : no_patch 26, wrong_place 5, right_place_wrong_patch 1
+```
+
+**Paired McNemar, exact, two-sided:**
+
+| indicator | baseline-only | lora-only | p |
+| --- | --- | --- | --- |
+| resolved | 3 | 0 | 0.250 |
+| produced any patch | 23 | 1 | 2.98e-06 |
+| touched the gold file | 17 | 0 | 1.53e-05 |
+
+**Read this carefully.** The resolve-rate drop from 3 to 0 is **not** significant - p = 0.250,
+exactly as the n=32 power analysis predicted. On its own it is noise. What *is* overwhelming
+is the mechanism: the adapter made the model stop producing patches (p = 3e-06) and stop
+reaching the gold file (p = 2e-05). The resolve drop is consistent with that but is not the
+evidence.
+
+**The plumbing was all correct.** `adapter source: /kaggle/input/gemma4-train/adapters/main_lora`,
+`discovered adapters: ['main_lora'] ranks [16]`, and **zero** malformed tool calls anywhere in
+the log - so the native-syntax fix worked exactly as intended. The skill is called in 31 of 32
+tasks, so the agent still follows step 1 of the recipe. This is not a formatting failure.
+
+**Diagnosis (hypothesis, not yet confirmed).** Mean wall time went 115s -> 317s against a
+300s cap, and tool calls 15 -> 28. The agent now exhausts its budget exploring and never
+commits an edit. The training trajectories come from OpenHands agents operating with far
+larger budgets, and they explore extensively before editing - the decoded labels in
+gemma4-maskcheck literally contain `## Phase 3. EXPLORATION: Find Related Files`. We taught a
+5-minute agent the habits of an agent with hours.
+
+**Density selection made this worse, not marginally.** A window is dense in supervision
+because its assistant text is large relative to its tool output - which is precisely the
+chatty, multi-phase, exploratory window. FINDINGS 11a flagged this as a paper limitation;
+it is in fact the dominant effect. We selected for supervision per token paid. We should have
+selected for **budget fit**: trajectories that reach an edit quickly.
+
+**What is not yet established.** The eval log carries only harness output, not the agent's
+generated text, so the exploration story is inferred from timing and band counts rather than
+read off a trajectory. Saving per-task trajectories is a cheap notebook change and should
+precede the next training run, so the next diagnosis does not rest on inference.
+
+This is a useful result for the paper regardless of what we do next: naive distillation from
+a larger-budget agent degrades a small agent under a tight budget, with a measured mechanism.
