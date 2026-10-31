@@ -23,7 +23,13 @@ N_TASKS    = 32          # 4 for a smoke test, 32 for a real experiment, 129 for
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = True       # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}_n{N_TASKS}_r{REPEAT}'
+NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it fail).
+                         # Strategy lever 3 was never measured. In v11 the adapter followed it
+                         # faithfully and wrote /tmp/reproduce_issue.py 93 times across 32
+                         # tasks, producing a patch in 6 of 32 against the base model's 28
+                         # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
+                         # makes that an arm instead of an argument - see FINDINGS 14.
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}_n{N_TASKS}_r{REPEAT}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
@@ -94,6 +100,24 @@ else:
         txt = chr(10).join(l for l in txt.splitlines()
                            if 'run_skill_script(' not in l and 'Top files' not in l)
         shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
+    if NO_REPRO:
+        # Three edits, because the repro step is referenced in three places. Each is
+        # asserted: a silent miss would leave the arm identical to the control and we
+        # would report a null result that never tested anything.
+        for a, b in (
+            ("4. REPRODUCE. Write a short script to /tmp/repro.py with `write_file` that "
+             "triggers the bug, then run `python3 /tmp/repro.py`. You must SEE IT FAIL before "
+             "you edit. If it does not fail, you have misunderstood the issue or you are in "
+             "the wrong place: go back to step 1. Never put this file in /workspace.",
+             "4. DO NOT REPRODUCE. Write no scripts. You have read the code and a related "
+             "test; that is enough to edit. A file in /tmp is never part of your patch."),
+            ("Run `python3 /tmp/repro.py` again; it must now pass. Then run",
+             "Run"),
+            ("Reproduce by call 20 and edit by call 35.",
+             "Edit by call 20."),
+        ):
+            assert a in txt, 'NO_REPRO: prompt text not found: ' + a[:40]
+            txt = txt.replace(a, b)
     open(p, 'w').write(txt)
 # adapters/: mounted from a training kernel's output. Found by globbing rather than by a
 # fixed mount path - four hard-coded /kaggle/input paths have broken runs in this project,

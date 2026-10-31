@@ -868,3 +868,41 @@ Also measured: `calls_before` (tool calls preceding the supervised turn) is medi
 "budget position" hypothesis from FINDINGS 13 is **wrong** - the windows sit exactly where
 the baseline agent operates (mean 15 calls). The problem was never where in the trajectory
 the window came from; it was which action it taught.
+
+## 16. v12: 900 stratified windows, and the repro step as an arm instead of an argument
+
+Quota available this week: 20 h (user-reported). Spent as:
+
+| run | what | quota h (est) |
+|---|---|---|
+| gemma4-train v11 | 900 windows, stratified by action | 9.9 |
+| eval arm A | adapter + current prompt, 32 tasks | ~2.8 |
+| eval arm B | adapter + `NO_REPRO` prompt, 32 tasks | ~2.8 |
+| | **total** | **~15.5 of 20** |
+
+`N_KEEP = 900` rather than 544. Stratifying by window count preserves the action mix
+*exactly* at every size - 31/9/29/18/13 for edit/write/run/read/submit at 544, 900, 1100
+and at the full 2,725 - so `N_KEEP` buys coverage and nothing else. Measured locally over
+all 2,725 windows:
+
+| windows | tokens | quota h (est) |
+|---|---|---|
+| 544 | 4.24M | 6.0 |
+| 900 | 7.04M | 9.9 |
+| 1100 | 8.60M | 12.1 |
+| 2725 | 25.02M | 35.2 |
+
+Hours are estimates: tokens / 395 tok/s (measured, v10) x 2 for Kaggle's GPU billing. The
+one projection that has survived a run came in 4% under.
+
+The second change does not spend training quota. FINDINGS 14 found that our own strategy
+lever 3 - reproduce the bug first with a script in /tmp - is what sank v11, and lever 3 was
+never measured. So `NO_REPRO` in the eval builder strips step 4 from the system prompt, and
+the two eval arms differ only in that. Three text replacements, each asserted, because a
+silent miss would leave arm B identical to arm A and we would report a null result that
+never tested anything.
+
+What this cannot settle: there is no no-adapter arm with `NO_REPRO`. If B beats A we will
+know the repro step hurts *this adapter*, not that it hurts the base model, which largely
+ignored the step anyway (28/32 patches). That arm is another ~2.8 h and the budget has room
+for it only if nothing needs re-running.

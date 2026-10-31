@@ -74,8 +74,15 @@ SEED         = 0
 
 SMOKE_STEPS  = 0         # 0 = full run. Measured 380 tok/s in v9; projection in FINDINGS 11.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
-N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everything.
-                         # 544 preserves the full action mix for ~6.0 quota-hours.
+N_KEEP       = 900       # windows kept, stratified by action; 0 = keep everything.
+                         # The mix is preserved exactly at every size (measured locally over
+                         # all 2,725 windows), so N_KEEP only buys coverage:
+                         #   544 -> 4.24M tokens,  6.0 quota-h
+                         #   900 -> 7.04M tokens,  9.9 quota-h   <- this run
+                         #  1100 -> 8.60M tokens, 12.1 quota-h
+                         #  2725 -> 25.0M tokens, 35.2 quota-h (over the weekly ceiling)
+                         # Quota hours are estimates: tokens / 395 tok/s measured in v10, x2
+                         # for Kaggle's GPU billing.
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
