@@ -680,3 +680,43 @@ With `dictify_args` in place, the decoded supervised tokens now read
 
 which is the surface vLLM's `gemma4` parser expects. Masking still passes 0/400 on both
 leak checks.
+
+## 12. The adapter is trained (Oct 30)
+
+`gemma4-train` v10, 545 densest windows, 3.67M tokens / 0.434M supervised (11.8%),
+68 optimizer steps at accum 8, warmup 6, rank-16 LoRA on 258 modules:
+
+```
+68 optimizer steps | warmup 6
+step    1/68  loss 3.2871      389 tok/s    2.5 min
+step   10/68  loss 1.8727      393 tok/s   24.5 min
+step   35/68  loss 0.7112      397 tok/s   75.4 min
+step   68/68  (last 40 mean)   0.6689
+68 steps, 3.67M tokens, 155.0 min, 395 tok/s
+```
+
+**Loss 3.29 -> 0.67.** It falls steeply to step ~35 and then flattens between 0.64 and 0.70,
+so one epoch over this set is roughly where the signal runs out. Each window is seen once,
+so the flattening is convergence on this data, not memorisation.
+
+**The projection held.** v9 predicted 2.68 h wall at 380 tok/s; v10 ran at 395 tok/s for
+2.58 h, 5.17 quota-hours against the 5.4 estimated - within 4%. The first time a cost
+estimate in this project has survived contact with a run.
+
+**The adapter passes every format assertion:**
+
+```
+files  : ['adapter_config.json', 'adapter_model.safetensors']
+tensors: 516 | 69.8 MB
+example key: base_model.model.model.language_model.layers.0.mlp.down_proj.lora_A.weight
+lora_B max abs: 0.003082275390625
+```
+
+516 tensors (258 modules x A,B), the key prefix run v10 of the eval notebook proved the
+harness discovers, and `lora_B` is no longer zero - so training moved the weights rather
+than silently succeeding at nothing. 69.8 MB leaves the 3 GiB submission limit untouched.
+
+**What this does and does not tell us.** A 0.67 cross-entropy on assistant tokens mostly
+means the model has learned the tool-call *syntax*, which is highly predictable boilerplate
+and was lever 2's first stated goal. It says nothing about resolve rate. Only a paired
+129-task evaluation does, and that has not run.
