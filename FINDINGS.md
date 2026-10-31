@@ -780,3 +780,91 @@ precede the next training run, so the next diagnosis does not rest on inference.
 
 This is a useful result for the paper regardless of what we do next: naive distillation from
 a larger-budget agent degrades a small agent under a tight budget, with a measured mechanism.
+
+## 14. Why the adapter failed, read off the traces (Oct 31)
+
+The eval kernel already writes per-task traces to `results/<run>/traces/`, so this needed no
+GPU time. Tool usage across the 32 v11 traces (naive name counts, ~32 of each are the schema
+itself):
+
+```
+write_file  622    run_command 586    read_file 552
+edit_file   116    submit_patch  6
+```
+
+And where those file operations point:
+
+```
+/tmp 256   /workspace 220   relative 169
+
+  93  /tmp/reproduce_issue.py
+  37  /workspace/fastapi/utils.py
+  18  reproduce_netrc_issue.py
+  16  /tmp/test_preserve_leading_slashes.py
+```
+
+**The mechanism, three parts.**
+
+1. **It writes reproduction scripts instead of fixes.** `/tmp/reproduce_issue.py` is written
+   93 times across 32 tasks, roughly three per task. Files in `/tmp` never appear in the
+   patch, by design - that is why 26 of 32 tasks ended with `no_patch` despite a mean of 28
+   tool calls and 317 seconds against a 300-second cap.
+2. **It prefers `write_file` over `edit_file` 5:1.** Density selection over-represented
+   `write_file` 8.8% -> 22.8%, and whole-file writes explain the one 22,522-character patch.
+3. **It almost never submits.** `submit_patch` was 1.1% of the selected training actions
+   against 13.0% in the full set, and appears 6 times in 32 traces.
+
+**The uncomfortable part.** Our own `prompts/system.md` and strategy lever 3 both say to
+reproduce the bug first with a script in `/tmp`. The *base* model largely ignored that and
+edited directly, producing patches in 28 of 32 tasks. The adapter made the model **more
+faithful to our own recipe**, and that is what sank it. Lever 3 is actively harmful at a
+five-minute budget, and we had no evidence for it before - it was reasoning by analogy to
+larger agents, exactly like the trajectories we trained on.
+
+So the earlier diagnosis in FINDINGS 13 ("explores extensively") was directionally right but
+imprecise. The specific behaviour is repro-script generation, whole-file writes, and a
+missing submit.
+
+**Also worth fixing:** 169 file operations used *relative* paths (`rich/_inspect.py`,
+`src/requests/utils.py`). The harness works in `/workspace`, so whether these resolve as
+intended is unverified, and 169 of 645 operations is too many to leave unchecked.
+
+**Not working:** `results/<run>/logs/*.log` are all 0 bytes. Traces carry what we need, so
+this is noted rather than chased.
+
+## 15. The fix: stratify by action, not density (Oct 31)
+
+Measured locally on the downloaded `train.jsonl`, no GPU:
+
+| supervised action | all 2,725 | densest 545 (v10) |
+| --- | --- | --- |
+| edit_file | 30.7% | 35.0% |
+| write_file | 8.8% | 22.8% |
+| run_command | 29.1% | 41.1% |
+| read_file | 18.4% | **0.0%** |
+| submit_patch | 13.0% | **1.1%** |
+
+Median assistant prose per supervised turn: 105 characters over the full set, 886 in the
+densest 545.
+
+Density is supervised-tokens / total-tokens, so the skew is structural, not bad luck. A
+`read_file` turn is followed by up to 10,000 characters of file contents and a
+`submit_patch` turn sits where the history is longest, so both are low-density by
+construction. Sorting on density removes the two actions that finish a task.
+
+`N_KEEP` now selects **stratified by action, densest within each class** - the density
+preference survives only as a tie-break where it is fair. Matching the mix by window count
+costs about 15% more than the biased selection at the same window count:
+
+| windows | tokens | quota h | mix (edit/write/run/read/submit) |
+| --- | --- | --- | --- |
+| 544 | 4.24M | 6.0 | 31/9/29/18/13 |
+| 699 | 5.45M | 7.7 | 31/9/29/18/13 |
+| 900 | 7.04M | 9.9 | 31/9/29/18/13 |
+| 2725 | 25.02M | 35.2 | 31/9/29/18/13 |
+
+Also measured: `calls_before` (tool calls preceding the supervised turn) is median 13, mean
+12.3, max 29. So the windows were never deep inside huge trajectories, and the
+"budget position" hypothesis from FINDINGS 13 is **wrong** - the windows sit exactly where
+the baseline agent operates (mean 15 calls). The problem was never where in the trajectory
+the window came from; it was which action it taught.

@@ -74,8 +74,8 @@ SEED         = 0
 
 SMOKE_STEPS  = 0         # 0 = full run. Measured 380 tok/s in v9; projection in FINDINGS 11.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
-N_DENSE      = 545       # keep the densest N after encoding; 0 = keep everything.
-                         # 545 = 62% of the supervised signal for 5.4 quota-hours.
+N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everything.
+                         # 544 preserves the full action mix for ~6.0 quota-hours.
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
@@ -256,33 +256,62 @@ for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
 assert '<|"|>' in probe, 'tool-call arguments are not in Gemma 4 native syntax'
 assert '{{"' not in probe, 'arguments rendered as JSON inside the template braces'
 
+def first_action(r):
+    \"\"\"The tool the supervised turn calls - the thing this window teaches.\"\"\"
+    for m in r['messages'][r['n_prompt']:]:
+        for c in (m.get('tool_calls') or []):
+            return c['function']['name']
+    return '(text only)'
+
 examples, skipped, t0 = [], 0, time.time()
 for i, r in enumerate(rows):
     e = encode(r['messages'])
     if e is None:
         skipped += 1
     else:
-        examples.append(e)
+        examples.append((e[0], e[1], first_action(r)))
 assert examples, 'nothing encoded - check the chat template'
-tot = sum(len(i) for i, _ in examples)
-sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
-print(f'encoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
-print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised ({100.0*sup/tot:.1f}%)')
 
-# Keep the densest windows. Cost scales with total tokens; only the supervised ones teach.
-# Measured over all 2,725 windows in gemma4-maskcheck v7: the densest 545 hold 62% of the
-# supervised tokens for 15% of the bill. Known bias - a dense window is one whose assistant
-# text is large relative to its tool output, which disfavours actions taken after a long
-# file read. Stated as a limitation rather than corrected; see FINDINGS.md 11a.
-if N_DENSE and N_DENSE < len(examples):
-    examples.sort(key=lambda e: -sum(1 for x in e[1] if x != -100) / len(e[0]))
-    examples = examples[:N_DENSE]
-    random.Random(SEED).shuffle(examples)       # density order must not become curriculum
-    tot = sum(len(i) for i, _ in examples)
-    sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
-    print(f'densest {len(examples)}: {tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised '
-          f'({100.0*sup/tot:.1f}%)')
-    print(f'projected at 380 tok/s: {tot/380/3600:.1f} h wall, {tot/380/3600*2:.1f} h quota')""")
+import collections
+
+def report(xs, label):
+    tk = sum(len(i) for i, _, _ in xs)
+    sp = sum(sum(1 for x in lab if x != -100) for _, lab, _ in xs)
+    mix = collections.Counter(a for _, _, a in xs)
+    print(f'{label}: {len(xs)} windows, {tk/1e6:.2f}M tokens, {sp/1e6:.3f}M supervised '
+          f'({100.0*sp/tk:.1f}%)')
+    print('   ' + '  '.join(f'{k} {v/len(xs):.0%}' for k, v in mix.most_common()))
+    return tk
+
+print(f'encoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
+report(examples, 'all')
+
+# Select STRATIFIED BY ACTION, densest within each action class.
+#
+# v10 sorted on supervised density alone and it was a disaster. Density is
+# supervised-tokens / total-tokens, so a read_file turn - followed by up to 10,000
+# characters of file contents - is low-density by construction, and a submit_patch turn sits
+# at the end of a trajectory where the history is longest. Sorting by density deleted both:
+# read_file went 18.4% -> 0.0% and submit_patch 13.0% -> 1.1%, while median assistant prose
+# per turn rose 105 -> 886 characters. The adapter learned to narrate and never to finish,
+# and in eval v11 produced a patch in 6 of 32 tasks against the baseline's 28 (McNemar
+# p = 3e-06). See FINDINGS.md 13 and 14.
+#
+# So match the full set's action mix by window count and spend the density preference only
+# inside each class, where it is a fair tie-break.
+if N_KEEP and N_KEEP < len(examples):
+    share = {k: v / len(examples)
+             for k, v in collections.Counter(a for _, _, a in examples).items()}
+    by_act = collections.defaultdict(list)
+    for e in examples:
+        by_act[e[2]].append(e)
+    for v in by_act.values():
+        v.sort(key=lambda e: -sum(1 for x in e[1] if x != -100) / len(e[0]))
+    examples = [e for act, sh in share.items()
+                for e in by_act[act][:min(round(N_KEEP * sh), len(by_act[act]))]]
+    random.Random(SEED).shuffle(examples)       # selection order must not become curriculum
+    tk = report(examples, 'stratified')
+    print(f'projected at 395 tok/s: {tk/395/3600:.1f} h wall, {tk/395/3600*2:.1f} h quota')""")
 
 md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
 code("""import math
@@ -386,7 +415,7 @@ def supervised_loss(ids, lab):
     return F.cross_entropy(logits.float(), y), sel.numel()
 
 for k, idx in enumerate(order):
-    ids, lab = examples[idx]
+    ids, lab = examples[idx][0], examples[idx][1]
     loss, n_sup = supervised_loss(ids, lab)
     (loss / ACCUM).backward()
     losses.append(loss.item())
