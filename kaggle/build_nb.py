@@ -36,7 +36,7 @@ var = ROOT / 'variants' / 'pipeline'
 for rel in ['prompts/find.md', 'prompts/fix.md', 'prompts/check.md',
             'sub_agents/find.yaml', 'sub_agents/fix.yaml', 'sub_agents/check.yaml']:
     code(f"%%writefile /kaggle/working/submission/{rel}\n" + (var / rel).read_text())
-code('''import os, shutil
+code('''import glob, os, shutil
 if CONDITION == 'pipeline':
     # SequentialAgent: find (read-only) -> fix (clean context) -> check (test and submit).
     agent_yaml = chr(10).join([
@@ -95,12 +95,20 @@ else:
                            if 'run_skill_script(' not in l and 'Top files' not in l)
         shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
     open(p, 'w').write(txt)
-# adapters/: mounted from the gemma4-lora kernel output, which built it from this same base model.
-ADAPTER_SRC = '/kaggle/input/gemma4-lora/adapters/main_lora'
+# adapters/: mounted from a training kernel's output. Found by globbing rather than by a
+# fixed mount path - four hard-coded /kaggle/input paths have broken runs in this project,
+# and the trained adapter lives under gemma4-train while the no-op probe lived under
+# gemma4-lora. Prefer the trained one when both are attached.
+_cands = sorted(glob.glob('/kaggle/input/**/adapters/main_lora/adapter_config.json',
+                          recursive=True))
+_cands.sort(key=lambda q: ('gemma4-train' not in q, q))   # trained adapter first
+ADAPTER_SRC = os.path.dirname(_cands[0]) if _cands else '(none attached)'
 ADAPTER_DST = '/kaggle/working/submission/adapters/main_lora'
 shutil.rmtree('/kaggle/working/submission/adapters', ignore_errors=True)
 if USE_ADAPTER:
-    assert os.path.isdir(ADAPTER_SRC), 'attach the gemma4-lora kernel as a notebook input: ' + ADAPTER_SRC
+    assert _cands, ('no adapters/main_lora found; attach a training kernel. /kaggle/input: '
+                    + str(sorted(os.listdir('/kaggle/input'))))
+    print('adapter source:', ADAPTER_SRC)
     shutil.copytree(ADAPTER_SRC, ADAPTER_DST)
     import json as _json
     _c = _json.load(open(ADAPTER_DST + '/adapter_config.json'))
