@@ -72,8 +72,10 @@ MAX_SEQ      = 14336     # the harness's compaction threshold
 WARMUP       = 20
 SEED         = 0
 
-SMOKE_STEPS  = 25        # 0 = full run. Leave non-zero until you have seen the projection.
-SUBSET       = 400       # windows to encode; 0 = all (encoding is not free)
+SMOKE_STEPS  = 0         # 0 = full run. Measured 380 tok/s in v9; projection in FINDINGS 11.
+SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
+N_DENSE      = 545       # keep the densest N after encoding; 0 = keep everything.
+                         # 545 = 62% of the supervised signal for 5.4 quota-hours.
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
@@ -265,7 +267,22 @@ assert examples, 'nothing encoded - check the chat template'
 tot = sum(len(i) for i, _ in examples)
 sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
 print(f'encoded {len(examples)}, skipped {skipped}, {time.time()-t0:.0f}s')
-print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised ({100.0*sup/tot:.1f}%)')""")
+print(f'{tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised ({100.0*sup/tot:.1f}%)')
+
+# Keep the densest windows. Cost scales with total tokens; only the supervised ones teach.
+# Measured over all 2,725 windows in gemma4-maskcheck v7: the densest 545 hold 62% of the
+# supervised tokens for 15% of the bill. Known bias - a dense window is one whose assistant
+# text is large relative to its tool output, which disfavours actions taken after a long
+# file read. Stated as a limitation rather than corrected; see FINDINGS.md 11a.
+if N_DENSE and N_DENSE < len(examples):
+    examples.sort(key=lambda e: -sum(1 for x in e[1] if x != -100) / len(e[0]))
+    examples = examples[:N_DENSE]
+    random.Random(SEED).shuffle(examples)       # density order must not become curriculum
+    tot = sum(len(i) for i, _ in examples)
+    sup = sum(sum(1 for x in lab if x != -100) for _, lab in examples)
+    print(f'densest {len(examples)}: {tot/1e6:.2f}M tokens, {sup/1e6:.3f}M supervised '
+          f'({100.0*sup/tot:.1f}%)')
+    print(f'projected at 380 tok/s: {tot/380/3600:.1f} h wall, {tot/380/3600*2:.1f} h quota')""")
 
 md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
 code("""import math
@@ -343,8 +360,12 @@ from torch.optim.lr_scheduler import LambdaLR
 order = list(range(len(examples))) * EPOCHS
 random.Random(SEED).shuffle(order)
 total_steps = SMOKE_STEPS if SMOKE_STEPS else len(order) // ACCUM
+# 545 windows at accum 8 is only ~68 optimizer steps, so a fixed 20-step warmup would spend
+# a third of training ramping up. Scale it, with a floor.
+warm = min(WARMUP, max(5, total_steps // 10))
+print(f'{total_steps} optimizer steps | warmup {warm}')
 opt = AdamW(trainable, lr=LR, weight_decay=0.0)
-sched = LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(WARMUP, 1)) *
+sched = LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) *
                  (0.5 * (1 + math.cos(math.pi * min(1.0, s / max(total_steps, 1))))))
 
 dev = trainable[0].device
@@ -389,18 +410,21 @@ print(f'loss: first 40 {sum(losses[:40])/min(40, len(losses)):.4f}  '
       f'last 40 {sum(losses[-40:])/len(losses[-40:]):.4f}')""")
 
 md("## 7. Project the full run before paying for it")
-code("""per_window = sum(len(i) for i, _ in examples) / max(len(examples), 1)
-full_tokens = per_window * N_ALL * EPOCHS
-hours = full_tokens / rate / 3600
-gpu0 = torch.cuda.get_device_properties(0).name
-print(f'measured rate      : {rate:.0f} tokens/sec on {n_gpu}x {gpu0}')
-print(f'full run ({N_ALL} win): {full_tokens/1e6:.1f}M tokens')
-print(f'projected wall time: {hours:.1f} h')
-print(f'projected quota    : {2*hours:.1f} h   (GPU kernels bill at 2x)')
+code("""gpu0 = torch.cuda.get_device_properties(0).name
+print(f'measured rate : {rate:.0f} tokens/sec on {n_gpu}x {gpu0}')
+print(f'this run      : {seen_tokens/1e6:.2f}M tokens, {elapsed/3600:.2f} h wall, '
+      f'{2*elapsed/3600:.2f} h quota')
+print(f'v9 predicted  : {seen_tokens/380/3600:.2f} h wall at 380 tok/s')
+print()
+# What the windows we declined would have cost, so the choice stays auditable. The dense
+# windows are shorter than average, so scaling this run's per-window mean would understate
+# it; use the figure gemma4-maskcheck v7 measured over all 2,725.
+ALL_TOKENS = 24.56e6
+print(f'for reference, all {N_ALL} windows ({ALL_TOKENS/1e6:.2f}M tokens, measured on CPU): '
+      f'{ALL_TOKENS*EPOCHS/rate/3600*2:.1f} h quota')
 print()
 if SMOKE_STEPS:
-    print('SMOKE run - nothing saved. Check the projection against the quota left this')
-    print('week, then set SMOKE_STEPS = 0 and SUBSET = 0.')
+    print('SMOKE run - nothing saved.')
 else:
     print('Full run complete.')""")
 
