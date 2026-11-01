@@ -1129,3 +1129,69 @@ telemetry noise, no task-level errors: `harness errors 0`, 129 rows.
 
 Spent this week: 10.32 training, 2.0 v12, 0.25 v13, 1.4 v14, 4.0 v15 = **18.0 of 20 h**,
 about **2.0 h left**. No further runs until the reset.
+
+## 22. Where the 129 tasks are actually lost (free, from the v15 traces)
+
+No quota. Two bottlenecks, both measured over far more events than 129 tasks, so both are
+testable at n=32 where `resolved` is not.
+
+### 1. Localisation gates everything
+
+Did the agent ever successfully `read_file` one of the task's gold files?
+
+| | tasks | resolved | patch hit gold |
+|---|---|---|---|
+| read a gold file | 100 | 13 (13%) | 82 |
+| never read a gold file | 29 | 1 (3%) | 0 |
+
+Reading the right file is necessary and nearly sufficient for touching it: all 82 gold-file
+patches come from the 100, and the 29 convert at 3%. 29 of 129 tasks are lost before any
+edit is attempted.
+
+A caveat on the obvious next move. Of the 129 tasks, 108 called `locate` and resolved at
+9.3%; the 21 that never called it resolved at 19%. That is **not** evidence that `locate`
+hurts - the agent skips it when the issue names a file path, which are the easy tasks. The
+comparison is confounded and I am not acting on it.
+
+### 2. Nearly half of all edits fail on string matching
+
+```
+edit_file: 395 calls, 177 errored (45%)
+  150  old_string not found
+   14  target string occurs N times, provide more surrounding context
+    5  old_string and new_string are identical
+```
+
+It is **not** a read-before-edit problem. 394 of the 395 edits were on a file the agent had
+already read successfully, and 45% still failed. `read_file` returns clean content with no
+line numbers, so nothing is corrupting the copy - the model simply does not reproduce the
+text exactly.
+
+What does predict failure is how much text it tries to match:
+
+| old_string size | calls | failed | fail % |
+|---|---|---|---|
+| 1 line | 111 | 36 | **32%** |
+| 2-3 lines | 79 | 32 | 41% |
+| 4-10 lines | 151 | 73 | 48% |
+| 11+ lines | 54 | 36 | **67%** |
+
+Median `old_string` is 5 lines when the edit fails and 3 when it succeeds. Separately, 303
+of 395 edits were made on a file whose `read_file` had been truncated at some point, and 144
+of those failed.
+
+This is correlational - longer edits may be attempted on harder code - so the arm now
+running is the test, not the claim. Step 5 of the prompt now asks for the shortest snippet
+that appears exactly once, one line where possible and never more than three, forbids
+retyping from memory, requires a fresh narrow re-read after a truncated read, and forbids
+resending an `old_string` that already failed.
+
+Measured on 32 tasks (~1.4 h quota), which gives roughly 100 edit calls - enough to see
+45% move to 30%, where `resolved` at n=32 could not show anything. The /tmp fix also
+confirms itself here: `write_file` does not appear in the v15 error table at all, against
+54 path-traversal failures in v12.
+
+### Quota
+
+The user reports **4 h available**, more than the ~2.0 h I had estimated; my accounting was
+low and the Kaggle UI is the authority. Spending 1.4 h on this arm leaves ~2.6 h.
