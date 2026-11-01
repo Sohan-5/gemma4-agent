@@ -906,3 +906,33 @@ What this cannot settle: there is no no-adapter arm with `NO_REPRO`. If B beats 
 know the repro step hurts *this adapter*, not that it hurts the base model, which largely
 ignored the step anyway (28/32 patches). That arm is another ~2.8 h and the budget has room
 for it only if nothing needs re-running.
+
+## 17. v11 training run: 900 stratified windows, measured
+
+Completed. 5.16 h wall, **10.32 h quota** against 9.9 estimated - 4.2% over, and the
+direction is explained: the local estimate used the dataset's stored `n_tokens` (7.04M) and
+the encoder measured 7.23M, while the rate came in at 389 tok/s rather than the 395 assumed.
+Two projections now, both within ~4%.
+
+```
+all:        2725 windows, 24.56M tokens, 0.703M supervised (2.9%)
+stratified:  900 windows,  7.23M tokens, 0.544M supervised (7.5%)
+112 optimizer steps | warmup 11
+measured rate : 389 tokens/sec on 4x NVIDIA L4
+this run      : 7.23M tokens, 5.16 h wall, 10.32 h quota
+tensors: 516 | 69.8 MB | lora_B max abs: 0.004852294921875
+```
+
+Loss 3.84 -> 0.76 (first 40 steps 3.74, last 40 0.76). v10, on 545 density-selected
+windows, reached 0.67. A *lower* final loss on the biased set is expected and is not a
+quality signal: the windows density selection kept were the short, dense, prose-heavy ones,
+which are easier to fit. Loss is not comparable across different selections of the data, so
+nothing here predicts the eval. The only number that matters is the paired result.
+
+Quota: 20 h at the start, 10.32 spent, **~9.7 h left**. Eval arm A pushed (v12).
+
+Warning worth recording, not chased: `AccumulateGrad node's stream does not match the
+stream of the node that produced the incoming gradient`, twice. This is `device_map='auto'`
+splitting the model across four cards; gradients still accumulated (loss fell, `lora_B` is
+nonzero) so it is noise, but it would be the first thing to suspect if a future run's loss
+went flat.
