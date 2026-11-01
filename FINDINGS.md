@@ -936,3 +936,88 @@ stream of the node that produced the incoming gradient`, twice. This is `device_
 splitting the model across four cards; gradients still accumulated (loss fell, `lora_B` is
 nonzero) so it is noise, but it would be the first thing to suspect if a future run's loss
 went flat.
+
+## 18. v12 eval: worse, and the cause is a prompt instruction the harness forbids
+
+Paired on the same 32 tasks. v6 is the no-adapter baseline, v11 the density-selected
+adapter, v12 this run (900 action-stratified windows).
+
+| | base v6 | lora v11 | lora v12 |
+|---|---|---|---|
+| resolved | 3 | 0 | **0** |
+| produced any patch | 28 | 6 | **0** |
+| touched the gold file | 18 | 1 | **0** |
+| mean tool calls | 15.0 | 28.2 | 8.5 |
+| mean seconds | 114.8 | 316.6 | 170.3 |
+
+McNemar exact two-sided, v6 vs v12: resolved p = 0.25 (3 vs 0, underpowered as always at
+n=32); produced-any-patch p = **7.45e-09**; touched-gold-file p = **7.63e-06**. Run took
+45.5 min of task time, about 2.0 h quota.
+
+Fixing the action mix did not fix the adapter. But the traces show something that is not
+about the adapter at all.
+
+### The instruction in our own prompt cannot be executed
+
+```
+tool                   calls  errored  err %
+run_command              160       83    52%
+write_file                56       54    96%
+read_file                 40        2     5%
+edit_file                 15       15   100%
+submit_patch               0        -       -
+```
+
+54 of 56 `write_file` calls failed with one error:
+
+```
+Path traversal detected: '/tmp/reproduce_issue.py' escapes workspace root.
+```
+
+`write_file` **cannot write outside /workspace**. Step 4 of our system prompt said to write
+the repro script to `/tmp/repro.py` and added "Never put this file in /workspace". Those two
+clauses together describe no reachable location. The agent then ran `python3 /tmp/...` and
+got `No such file or directory` - 35 of the 83 failed `run_command` calls are that.
+
+This corrects FINDINGS 14. I wrote that files in /tmp "never enter the patch, by design".
+True, but the mechanism is worse: they are never created. I counted the calls in v11 and
+never checked their outcomes, so I diagnosed a strategy problem where there was a broken
+instruction. The 256 /tmp writes in v11 were almost certainly failing the same way.
+
+The baseline scores 28/32 patches *because it ignores step 4*.
+
+Fixed in `submission/prompts/system.md`: reproduce with `run_command("python3 -c ...")`,
+which writes nothing, and the rules now state outright that `write_file` rejects /tmp. Free
+to fix, and it affects the submission, not just the adapter.
+
+### The adapter's own failure: I fixed the wrong half of the bias
+
+`edit_file` errored 15/15, always `old_string not found`, and `submit_patch` was never
+called. 361 of 518 agent steps are `thinking` events averaging 2,079 characters; 170 are
+harness continuation nudges. The model narrates, invents code it never read, and does not
+finish.
+
+Measured locally over all 2,725 windows, median assistant prose per supervised turn:
+
+| selection | N | tokens | quota h | median prose | action mix |
+|---|---|---|---|---|---|
+| full set | 2725 | 25.02M | 35.7 | **105** | 31/9/29/18/13 |
+| v12 shipped: densest in class | 900 | 7.04M | 10.0 | **743** | 31/9/29/18/13 |
+| random in class | 900 | 8.30M | 11.9 | **108** | 31/9/29/18/13 |
+| shortest prose in class | 900 | 8.95M | 12.8 | 0 | 31/9/29/18/13 |
+
+Density is supervised-characters over total tokens, and the assistant's prose is most of
+those characters. So density *is* a prose preference. Stratifying by action fixed the mix
+and left that preference completely intact - inside every class I was still taking the
+chattiest windows, 743 median characters against the population's 105. FINDINGS 15 claimed
+"the density preference survives only as a tie-break where it is fair". That was wrong, and
+this run is what it cost.
+
+Random within class matches the population (108) and costs 11.9 quota-h at 900 windows,
+about 19% more than the biased selection because the windows are longer.
+
+### Quota
+
+20 h at the start; 10.32 on training, ~2.0 on this eval; **~7.7 h left** (estimated from run
+timings - the Kaggle UI is the authority). A 900-window random-in-class retrain is 11.9 h
+and no longer fits this week.

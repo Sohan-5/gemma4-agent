@@ -103,18 +103,20 @@ else:
     if NO_REPRO:
         # Three edits, because the repro step is referenced in three places. Each is
         # asserted: a silent miss would leave the arm identical to the control and we
-        # would report a null result that never tested anything.
+        # would report a null result that never tested anything. The strings must track
+        # submission/prompts/system.md - they were rewritten once already, when v12's
+        # traces showed write_file cannot reach /tmp at all (FINDINGS 18).
         for a, b in (
-            ("4. REPRODUCE. Write a short script to /tmp/repro.py with `write_file` that "
-             "triggers the bug, then run `python3 /tmp/repro.py`. You must SEE IT FAIL before "
-             "you edit. If it does not fail, you have misunderstood the issue or you are in "
-             "the wrong place: go back to step 1. Never put this file in /workspace.",
-             "4. DO NOT REPRODUCE. Write no scripts. You have read the code and a related "
-             "test; that is enough to edit. A file in /tmp is never part of your patch."),
-            ("Run `python3 /tmp/repro.py` again; it must now pass. Then run",
-             "Run"),
-            ("Reproduce by call 20 and edit by call 35.",
-             "Edit by call 20."),
+            ("4. REPRODUCE WITHOUT WRITING A FILE. Run the failing case inline: "
+             "`run_command(\"python3 -c 'import x; print(x.f(...))'\")`. You must SEE IT FAIL "
+             "before you edit. If it does not fail, you have misunderstood the issue or you "
+             "are in the wrong place: go back to step 1. Never create a scratch file. "
+             "`write_file` can only write inside /workspace, and anything you write there "
+             "lands in your patch.",
+             "4. DO NOT REPRODUCE. You have read the code and a related test; that is enough "
+             "to edit. Do not try to run the failing case first."),
+            ("Run the same `python3 -c` command again; it must now pass. Then run", "Run"),
+            ("Reproduce by call 15 and edit by call 30.", "Edit by call 15."),
         ):
             assert a in txt, 'NO_REPRO: prompt text not found: ' + a[:40]
             txt = txt.replace(a, b)
