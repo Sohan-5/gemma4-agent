@@ -101,25 +101,26 @@ else:
                            if 'run_skill_script(' not in l and 'Top files' not in l)
         shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
     if NO_REPRO:
-        # Three edits, because the repro step is referenced in three places. Each is
-        # asserted: a silent miss would leave the arm identical to the control and we
-        # would report a null result that never tested anything. The strings must track
-        # submission/prompts/system.md - they were rewritten once already, when v12's
-        # traces showed write_file cannot reach /tmp at all (FINDINGS 18).
-        for a, b in (
-            ("4. REPRODUCE WITHOUT WRITING A FILE. Run the failing case inline: "
-             "`run_command(\"python3 -c 'import x; print(x.f(...))'\")`. You must SEE IT FAIL "
-             "before you edit. If it does not fail, you have misunderstood the issue or you "
-             "are in the wrong place: go back to step 1. Never create a scratch file. "
-             "`write_file` can only write inside /workspace, and anything you write there "
-             "lands in your patch.",
-             "4. DO NOT REPRODUCE. You have read the code and a related test; that is enough "
-             "to edit. Do not try to run the failing case first."),
-            ("Run the same `python3 -c` command again; it must now pass. Then run", "Run"),
-            ("Reproduce by call 15 and edit by call 30.", "Edit by call 15."),
-        ):
-            assert a in txt, 'NO_REPRO: prompt text not found: ' + a[:40]
-            txt = txt.replace(a, b)
+        # Matched by line prefix, not by full text. Quoting the whole of step 4 meant its
+        # embedded quotes had to survive this builder's triple-quoted string as well as the
+        # notebook's, and in v13 they did not: the cell died with a SyntaxError before the
+        # run started. Counting the edits still catches a prompt rewrite that moves them.
+        out, hits = [], 0
+        for l in txt.splitlines():
+            if l.startswith('4. REPRODUCE'):
+                l = ('4. DO NOT REPRODUCE. You have read the code and a related test; that '
+                     'is enough to edit. Do not try to run the failing case first.')
+                hits += 1
+            elif l.startswith('6. VERIFY.') and 'Then run' in l:
+                l = '6. VERIFY. Run ' + l.split('Then run', 1)[1].strip()
+                hits += 1
+            elif l.startswith('- You have about 60 tool calls.'):
+                l = ('- You have about 60 tool calls. Edit by call 15. After 50, call '
+                     '`submit_patch` immediately.')
+                hits += 1
+            out.append(l)
+        assert hits == 3, 'NO_REPRO: expected 3 prompt edits, made ' + str(hits)
+        txt = chr(10).join(out) + chr(10)
     open(p, 'w').write(txt)
 # adapters/: mounted from a training kernel's output. Found by globbing rather than by a
 # fixed mount path - four hard-coded /kaggle/input paths have broken runs in this project,
@@ -330,5 +331,28 @@ server.stop()''')
 
 nb.cells = C
 nb.metadata = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}}
+
+# Same gate the training builder has had since three broken notebooks reached Kaggle. This
+# builder did not, and v13 died on a SyntaxError in a generated cell after burning startup
+# quota - the one failure mode a free local check catches every time.
+import ast
+bad = 0
+for i, c in enumerate(C):
+    if c.cell_type != 'code':
+        continue
+    lines = c.source.splitlines()
+    # Cell magics (%%writefile) are not Python at all; line magics and shell escapes are
+    # dropped so the rest of the cell is still checked.
+    if lines and lines[0].lstrip().startswith('%%'):
+        continue
+    src = chr(10).join(l for l in lines if not l.lstrip().startswith((chr(33), chr(37))))
+    try:
+        ast.parse(src)
+    except SyntaxError as e:
+        bad += 1
+        print('CELL', i, 'SyntaxError:', e)
+if bad:
+    raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
+
 nbf.write(nb, ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb')
-print(len(C), 'cells')
+print(len(C), 'cells, 0 syntax errors')

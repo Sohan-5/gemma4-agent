@@ -1021,3 +1021,23 @@ about 19% more than the biased selection because the windows are longer.
 20 h at the start; 10.32 on training, ~2.0 on this eval; **~7.7 h left** (estimated from run
 timings - the Kaggle UI is the authority). A 900-window random-in-class retrain is 11.9 h
 and no longer fits this week.
+
+## 19. v13 died on a SyntaxError in a generated cell
+
+My fault, and avoidable. The `NO_REPRO` block matched step 4 by its full text, so the
+prompt's embedded quotes had to survive this builder's triple-quoted string *and* the
+notebook's. They did not: the cell raised `SyntaxError: invalid syntax. Perhaps you forgot
+a comma?` before the run started. About 0.25 h of quota for a startup and a traceback.
+
+Two fixes:
+
+1. The edits now match by **line prefix**, so no prompt text with quotes in it passes
+   through two levels of string literal. The assert counts the edits instead of naming
+   them, which still catches a prompt rewrite that moves them.
+2. `build_nb.py` now has the same `ast.parse` gate `build_train_nb.py` has had since three
+   broken notebooks reached Kaggle, refusing to write rather than warning. Cell magics
+   (`%%writefile`) are skipped and line magics dropped, so the real Python is still
+   checked. Verified against the v13 string: the gate catches it.
+
+The lesson is narrow and it is mine: the training builder had this gate, the eval builder
+did not, and I pushed a generated notebook without once parsing what the generator wrote.
