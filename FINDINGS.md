@@ -1041,3 +1041,45 @@ Two fixes:
 
 The lesson is narrow and it is mine: the training builder had this gate, the eval builder
 did not, and I pushed a generated notebook without once parsing what the generator wrote.
+
+## 20. v14: the prompt fix changed nothing for the baseline, and gave us a noise floor
+
+No adapter, 32 tasks, corrected step 4. Paired against v6, the same arm with the broken
+step 4.
+
+| | v6 old prompt | v14 fixed |
+|---|---|---|
+| resolved | 3 | **3** |
+| produced any patch | 28 | **28** |
+| touched the gold file | 18 | 20 |
+| mean tool calls | 15.0 | 13.4 |
+| mean seconds | 114.8 | 108.3 |
+
+McNemar exact: resolved p = 1 (0 discordant either way), patch p = 1 (4 and 4),
+gold-file p = 0.73 (3 and 5). The same three tasks resolved in both runs:
+`fastapi_14077`, `requests_6644`, `rich_3006`. 29.6 min of task time, ~1.4 h quota.
+
+So the fix is inert for the baseline, exactly as FINDINGS 18 implied it would be: the base
+model never followed step 4, so repairing step 4 cannot help it. It is still the right
+change - the instruction described no reachable location - but it buys nothing here and I
+should not have expected it to. What it would have changed is v12, the arm that obeyed it.
+
+### The replicate we got for free
+
+Because the change is inert, v6 vs v14 is effectively the same configuration run twice, and
+it is the **first run-to-run noise estimate this project has** at temperature 0.2:
+
+- resolved: **0 discordant of 32**. Perfectly stable at this n.
+- produced any patch: **4 + 4 = 8 of 32 tasks flip**, about 25% task-level churn, while the
+  totals land identically at 28.
+- touched the gold file: 3 + 5 = 8 flip.
+
+That matters for how the earlier results read. The LoRA arms were 28 vs 0 and 28 vs 6
+discordant on patch production - several times the 8-flip noise floor - so those conclusions
+hold. It also means any future claim resting on a 2 or 3 task difference in patch production
+is inside the noise and must not be reported as an effect.
+
+### Quota
+
+20 h at the start. Spent: 10.32 training, 2.0 on v12, 0.25 on the v13 crash, 1.4 on v14 =
+**14.0 h, about 6.0 h left** (estimates from run timings; the Kaggle UI is the authority).
