@@ -1083,3 +1083,49 @@ is inside the noise and must not be reported as an effect.
 
 20 h at the start. Spent: 10.32 training, 2.0 on v12, 0.25 on the v13 crash, 1.4 on v14 =
 **14.0 h, about 6.0 h left** (estimates from run timings; the Kaggle UI is the authority).
+
+## 21. v15: the 129-task anchor
+
+No adapter, fixed prompt, all 129 public dev tasks. 110.3 min of task time, about **4.0 h
+quota** against 4.3 estimated - a third projection inside 10%, and this one scaled from a
+measured per-task rate rather than a token count.
+
+```
+resolved                14 / 129 = 10.9%
+produced any patch     115 / 129 = 89.1%
+touched the gold file   82 / 129 = 63.6%
+harness errors            0
+```
+
+**95% Wilson interval on resolved: 6.6% to 17.4%.** That is the number the paper should
+quote. The n=32 estimate it replaces was 9.4% with an interval of 3.2% to 24.2% - so the
+point estimate barely moved (9.4 -> 10.9) while the interval narrowed by more than half.
+Four times the tasks bought a usable error bar, which is exactly what it was for.
+
+The 32-task subset inside this run resolved the same 3 and produced 26 patches against
+v14's 28, both inside the 8-flip noise floor from FINDINGS 20. The other 97 tasks resolved
+11, or 11.3%. So the 32-task set was not a lucky or unlucky draw, and the earlier paired
+comparisons stand on a representative subset.
+
+By repository:
+
+| repo | tasks | resolved | patch | gold |
+|---|---|---|---|---|
+| fastapi/fastapi | 67 | 8 | 61 | 39 |
+| Textualize/rich | 48 | 5 | 42 | 31 |
+| psf/requests | 13 | 1 | 11 | 11 |
+| encode/httpx | 1 | 0 | 1 | 1 |
+
+The gap between 89% patch production and 63.6% gold-file and 10.9% resolved is where the
+remaining headroom is, and it is not in getting the agent to *act* - it almost always acts.
+It is in localisation (a quarter of patches never touch the right file) and in correctness
+given the right file (82 gold-file hits, 14 resolutions).
+
+The 152 tracebacks in the log are all litellm's internal logging worker
+(`task_done() called too many times`, `bound to a different event loop`). Background
+telemetry noise, no task-level errors: `harness errors 0`, 129 rows.
+
+### Quota
+
+Spent this week: 10.32 training, 2.0 v12, 0.25 v13, 1.4 v14, 4.0 v15 = **18.0 of 20 h**,
+about **2.0 h left**. No further runs until the reset.
