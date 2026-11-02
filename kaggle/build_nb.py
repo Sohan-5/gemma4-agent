@@ -41,9 +41,9 @@ RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER els
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
-code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts', 'skills/edit_lines/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
+code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts', 'skills/edit-lines/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
 for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py',
-            'skills/edit_lines/SKILL.md', 'skills/edit_lines/scripts/edit_lines.py']:
+            'skills/edit-lines/SKILL.md', 'skills/edit-lines/scripts/edit_lines.py']:
     code(f"%%writefile /kaggle/working/submission/{rel}\n" + (sub / rel).read_text())
 
 # Fixed-pipeline variant (CONDITION == 'pipeline'); written always, used only by that arm.
@@ -88,7 +88,7 @@ else:
     if use_skill:
         lines += ['skills:', '  - skills/locate']
         if EDIT_LINES:
-            lines += ['  - skills/edit_lines']
+            lines += ['  - skills/edit-lines']
     lines += ['tools:'] + ['  - ' + t for t in tools]
     agent_yaml = chr(10).join(lines) + chr(10)
     open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
@@ -119,9 +119,9 @@ else:
         out, hits = [], 0
         for l in txt.splitlines():
             if l.startswith('5. EDIT'):
-                l = ('5. EDIT. Replace code with the `edit_lines` skill, which addresses '
+                l = ('5. EDIT. Replace code with the `edit-lines` skill, which addresses '
                      'lines by number so you never retype existing code: '
-                     'run_skill_script(skill_name=' + chr(34) + 'edit_lines' + chr(34) +
+                     'run_skill_script(skill_name=' + chr(34) + 'edit-lines' + chr(34) +
                      ', file_path=' + chr(34) + 'scripts/edit_lines.py' + chr(34) +
                      ', positional_args=[' + chr(34) + 'fastapi/params.py' + chr(34) + ', ' +
                      chr(34) + '120' + chr(34) + ', ' + chr(34) + '124' + chr(34) + ', ' +
@@ -391,6 +391,22 @@ for i, c in enumerate(C):
         print('CELL', i, 'SyntaxError:', e)
 if bad:
     raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
+
+# Skill frontmatter is validated by the harness with pydantic and a failure kills every
+# task in the run: v17 lost all 32 to `name must be lowercase kebab-case`, from the one
+# character difference between edit_lines and edit-lines. Check it here, where it is free.
+import re as _re
+for _sk in sorted((ROOT / 'submission' / 'skills').iterdir()):
+    _md = _sk / 'SKILL.md'
+    if not _md.is_file():
+        raise SystemExit(f'skill {_sk.name} has no SKILL.md')
+    _fm = dict(_l.split(':', 1) for _l in _md.read_text(encoding='utf-8').split('---')[1].strip().splitlines() if ':' in _l)
+    _name = _fm.get('name', '').strip()
+    if not _re.fullmatch(r'[a-z0-9]+(-[a-z0-9]+)*', _name):
+        raise SystemExit(f'skill name {_name!r} is not lowercase kebab-case ({_md})')
+    if _name != _sk.name:
+        raise SystemExit(f'skill name {_name!r} does not match its directory {_sk.name!r}')
+    print(f'skill ok: {_name}')
 
 nbf.write(nb, ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb')
 print(len(C), 'cells, 0 syntax errors')

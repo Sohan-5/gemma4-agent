@@ -1268,3 +1268,32 @@ apart are the skill's own call count and refusal count, which the traces carry.
 What would count as the mechanism working: the share of *failed* edit operations falling
 well below 47%, with patch production holding near 28/32. Resolved at n=32 cannot show
 anything and is not the test.
+
+### 24a. v17 lost all 32 tasks to one character
+
+The skill was called `edit_lines`. The harness validates SKILL.md frontmatter with pydantic:
+
+```
+ValidationError: 1 validation error for Frontmatter
+name
+  Value error, name must be lowercase kebab-case (a-z, 0-9, hyphens), with no leading,
+  trailing, or consecutive delimiters [input_value='edit_lines']
+```
+
+`SubmissionValidationError` is raised while resolving skills, before the agent starts, so
+every task died in the sandbox setup. 0.6 min, about 0.1 h quota, 32 rows of nothing. The
+`error` column is empty for all 32 - the failure is in the harness log only, which is worth
+remembering: an all-zero run with a blank error column means the agent never ran.
+
+Renamed to `edit-lines`, and `build_nb.py` now parses every SKILL.md before writing the
+notebook, checking the name is kebab-case and matches its directory. That is the second gate
+added to this builder today, both for failures a free local check catches:
+
+```
+skill ok: edit-lines
+skill ok: locate
+31 cells, 0 syntax errors
+```
+
+Underscores are legal in the *script* filename, so `scripts/edit_lines.py` is unchanged -
+only the skill name is constrained.
