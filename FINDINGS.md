@@ -1195,3 +1195,43 @@ confirms itself here: `write_file` does not appear in the v15 error table at all
 
 The user reports **4 h available**, more than the ~2.0 h I had estimated; my accounting was
 low and the Kaggle UI is the authority. Spending 1.4 h on this arm leaves ~2.6 h.
+
+## 23. v16: the edit-discipline prompt did nothing, and the manipulation check says why
+
+Same 32 tasks as v14, only step 5 differs. 28.3 min, ~1.4 h quota.
+
+| | v14 old step 5 | v16 new step 5 |
+|---|---|---|
+| resolved | 3 | 3 |
+| produced any patch | 28 | 29 |
+| touched the gold file | 20 | 18 |
+| **edit_file calls** | **86** | **86** |
+| **edit_file failed** | **40 (47%)** | **42 (49%)** |
+| edits over 3 lines | 52% | 56% |
+| median old_string lines | 4 | 4 |
+
+Failure rate: z = -0.31, p = 0.76. **Manipulation check - share of edits over three lines:
+z = -0.46, p = 0.65.**
+
+The manipulation check is the result. The prompt asked for one-line `old_string`s and the
+model produced the same distribution it produced before: same 86 edit calls, same median of
+4 lines, same 52-56% over three lines. The instruction did not change the behaviour it
+targeted, so **this run does not test whether shorter edits fail less**. It tests whether
+step 5 can make E4B shorten its edits, and the answer is no.
+
+That distinction matters for the paper. Reporting "shorter-edit instructions do not help"
+would be wrong; what we measured is that the instruction is not followed. Without the
+manipulation check I would have drawn the wrong conclusion from a p = 0.76.
+
+The step-5 text is left in place - it encodes correct advice and costs about 60 prompt
+tokens - but it is **inert** and must not be credited with anything.
+
+This is the third instruction in this prompt that the model does not follow: step 4's repro
+script (ignored by the base model, FINDINGS 20), lever 3 generally, and now step 5's edit
+discipline. The pattern is that E4B follows the *shape* of the loop we give it and ignores
+fine-grained procedural constraints. Levers that depend on the model obeying a detailed rule
+are a bad bet; levers that change what the tools do, or what the loop is, are not.
+
+### Quota
+
+4 h reported available, 1.4 spent here, **~2.6 h left**.
