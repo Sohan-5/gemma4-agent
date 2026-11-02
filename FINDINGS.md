@@ -1235,3 +1235,36 @@ are a bad bet; levers that change what the tools do, or what the loop is, are no
 ### Quota
 
 4 h reported available, 1.4 spent here, **~2.6 h left**.
+
+## 24. The edit_lines skill: changing the tool instead of asking the model
+
+Three prompt-level rules in a row have been measured inert (FINDINGS 20, 23). So this arm
+does not ask the model to edit differently - it takes `edit_file` out of the tools list and
+ships a skill that addresses lines by number.
+
+`submission/skills/edit_lines/` runs `edit_lines.py <path> <start> <end> <new_text>`. The
+caller supplies only the replacement, never the existing text, which is the thing the model
+cannot reproduce: 150 of 177 `edit_file` failures were `old_string not found`. `read_file`
+already prints the line numbers, so they are in front of the model when it decides to edit.
+
+Two details that matter:
+
+- Line numbers are 1-indexed and inclusive, matching `read_file`, and `end = start - 1`
+  inserts without deleting.
+- For a `.py` file the result must still `ast.parse`, or **nothing is written** and the
+  original lines are printed back. A patch that does not compile cannot pass a hidden test,
+  so refusing costs one call instead of the task.
+
+Tested locally on all five paths before spending quota - replace, insert, a bad-indent
+replacement (refused, file untouched), an out-of-range line, a missing file.
+
+`EDIT_LINES = True` also drops `edit_file` from the agent's tools. That is deliberate: with
+the tool still present, an ignored instruction would leave the arm indistinguishable from
+v16 and we would learn nothing. `write_file` stays as a fallback. The cost of removing it is
+interpretability - if this arm collapses, "line-addressed editing is bad for this model" and
+"losing `edit_file` is bad" are not separable in one run - and the metrics that tell them
+apart are the skill's own call count and refusal count, which the traces carry.
+
+What would count as the mechanism working: the share of *failed* edit operations falling
+well below 47%, with patch production holding near 28/32. Resolved at n=32 cannot show
+anything and is not the test.

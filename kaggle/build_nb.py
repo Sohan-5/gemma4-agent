@@ -23,6 +23,14 @@ N_TASKS    = 32          # 4 for a smoke test, 32 for a real experiment, 129 for
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = False      # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
+EDIT_LINES = True        # replace edit_file with the edit_lines skill, which addresses
+                         # lines by number so no existing text has to be reproduced.
+                         # edit_file failed 177 of 395 times over the 129 dev tasks, 150 of
+                         # them `old_string not found` (FINDINGS 22), and asking the model
+                         # to match less text changed nothing (FINDINGS 23). This arm takes
+                         # edit_file away rather than asking, because three prompt-level
+                         # rules in a row have been measured inert. write_file stays as a
+                         # fallback.
 NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it fail).
                          # Strategy lever 3 was never measured. In v11 the adapter followed it
                          # faithfully and wrote /tmp/reproduce_issue.py 93 times across 32
@@ -33,8 +41,9 @@ RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER els
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
-code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
-for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py']:
+code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts', 'skills/edit_lines/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
+for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py',
+            'skills/edit_lines/SKILL.md', 'skills/edit_lines/scripts/edit_lines.py']:
     code(f"%%writefile /kaggle/working/submission/{rel}\n" + (sub / rel).read_text())
 
 # Fixed-pipeline variant (CONDITION == 'pipeline'); written always, used only by that arm.
@@ -66,7 +75,9 @@ if CONDITION == 'pipeline':
 else:
     use_skill = CONDITION in ('full', 'no_graph')
     use_graph = CONDITION in ('full', 'no_skill')
-    tools = (['run_command', 'read_file', 'edit_file', 'write_file']
+    tools = (['run_command', 'read_file']
+             + ([] if EDIT_LINES else ['edit_file'])
+             + ['write_file']
              + (['get_code_neighbors'] if use_graph else [])
              + ['get_status', 'submit_patch'])
     lines = ['name: swe_coder',
@@ -76,6 +87,8 @@ else:
              'generate_content_config: !include configs/sampling.yaml']
     if use_skill:
         lines += ['skills:', '  - skills/locate']
+        if EDIT_LINES:
+            lines += ['  - skills/edit_lines']
     lines += ['tools:'] + ['  - ' + t for t in tools]
     agent_yaml = chr(10).join(lines) + chr(10)
     open('/kaggle/working/submission/agent.yaml', 'w').write(agent_yaml)
@@ -100,6 +113,31 @@ else:
         txt = chr(10).join(l for l in txt.splitlines()
                            if 'run_skill_script(' not in l and 'Top files' not in l)
         shutil.rmtree('/kaggle/working/submission/skills', ignore_errors=True)
+    if EDIT_LINES:
+        # Line-prefix again, not full-text: v13 died because prompt text with quotes in it
+        # had to survive two levels of string literal.
+        out, hits = [], 0
+        for l in txt.splitlines():
+            if l.startswith('5. EDIT'):
+                l = ('5. EDIT. Replace code with the `edit_lines` skill, which addresses '
+                     'lines by number so you never retype existing code: '
+                     'run_skill_script(skill_name=' + chr(34) + 'edit_lines' + chr(34) +
+                     ', file_path=' + chr(34) + 'scripts/edit_lines.py' + chr(34) +
+                     ', positional_args=[' + chr(34) + 'fastapi/params.py' + chr(34) + ', ' +
+                     chr(34) + '120' + chr(34) + ', ' + chr(34) + '124' + chr(34) + ', ' +
+                     chr(34) + '    new code' + chr(92) + 'n' + chr(34) + ']). '
+                     'The two numbers are the line numbers `read_file` printed, 1-indexed '
+                     'and inclusive, and they replace those lines entirely. Put the leading '
+                     'indentation on every line of your replacement. To insert without '
+                     'deleting, pass a last line one less than the first. If it answers '
+                     'REFUSED your replacement would not parse: it prints the original '
+                     'lines, so fix the indentation and call it again. There is no '
+                     '`edit_file` tool. If the issue asks for a new parameter or feature, '
+                     'implement every part it asks for. Most fixes touch one file.')
+                hits += 1
+            out.append(l)
+        assert hits == 1, 'EDIT_LINES: expected 1 prompt edit, made ' + str(hits)
+        txt = chr(10).join(out) + chr(10)
     if NO_REPRO:
         # Matched by line prefix, not by full text. Quoting the whole of step 4 meant its
         # embedded quotes had to survive this builder's triple-quoted string as well as the
