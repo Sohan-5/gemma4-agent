@@ -18,6 +18,14 @@ run_skill_script(skill_name="edit-lines", file_path="scripts/edit_lines.py",
 
 The four arguments are the path, the first line to replace, the last line to replace, and the replacement text.
 
+**Both named arguments are required and neither is the file you are editing.** `skill_name` is always exactly `edit-lines`. `file_path` is always exactly `scripts/edit_lines.py`. The file you are editing is the **first positional argument**, never `file_path`. These three mistakes each cost a whole call and were measured in v19:
+
+| If you call it like this | you get |
+| --- | --- |
+| no `skill_name` | `Argument 'skill_name' is required.` |
+| `skill_name="scripts/edit_lines.py"` | `Skill 'scripts/edit_lines.py' not found.` |
+| `file_path="fastapi/params.py"` | `Script 'fastapi/params.py' not found in skill 'edit-lines'.` |
+
 - Both line numbers are **1-indexed and inclusive**, the same numbers `read_file` prints.
 - The replacement text replaces those lines entirely. Include the leading indentation on every line.
 - To **insert** without deleting, pass a last line one less than the first: `["x.py", "40", "39", "    new_line\n"]` inserts before line 40.

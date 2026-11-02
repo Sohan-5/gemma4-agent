@@ -1353,3 +1353,58 @@ This one ran to completion, filled in a plausible results table, and would have 
 "line-addressed editing does not help this model" if the per-call outcomes had not been
 checked. **A null result is not a measurement until the manipulation check passes** - section
 16's rule, which I wrote, and which the edit-share check was supposed to be here.
+
+## 26. The probe: the path fix works, and the real failure is escaping (v19)
+
+8 tasks, 0.48 h wall (`machine_shape` is `NvidiaL4`, a single L4, so quota is wall clock,
+not doubled). This was a manipulation check, not a measurement: 8 tasks cannot show a
+resolve rate and no claim here rests on 0 resolved or 2 of 8 patches.
+
+Four things were being checked. Two passed, two did not.
+
+**1. The root resolver fires.** Every call now prints where it went:
+
+    # editing /tmp/swegemma_sandbox_21ecabb8-88d_u2rjg25b/workspace/src/httpx/_parsers.py
+    (root /tmp/swegemma_sandbox_21ecabb8-88d_u2rjg25b/workspace (found via cwd-walk))
+
+`no such file` is gone - 0 occurrences against 33 of 33 in v18. Worth noting which layer
+fired: **cwd-walk, not sys.executable**, so skill scripts are not run under the sandbox's own
+venv. The layering is what saved this, and the printed note is what made it knowable.
+
+**2. Edits reach the file.** 1 write, 14 refusals, 1 argparse rejection out of 16 invocations.
+
+**3. The refusals have a single cause, and it is not the model's code.** Taking the `repr()`
+of the argument as it arrived:
+
+    '    def reset(self) -> None:\n        \\"\\"\\"\n        Resets the parser state...'
+
+Those are **literal backslash-n and backslash-quote characters**, not newlines and quotes.
+The model writes its escape sequences out as text, so a multi-line replacement arrives as one
+physical line ending in a backslash, and the parse check refuses it with `unexpected character
+after line continuation character` - which it was right to do; that text is not valid Python.
+14 of the 15 refusals were this. The skill was working correctly on input that had been
+mangled before it arrived.
+
+Fixed by reading the argument both ways and keeping whichever leaves the file parsing. That
+rule matters: a replacement that genuinely contains a backslash-n inside a string literal
+parses as given, so it is used as given and never rewritten. Tested all five cases locally -
+literal escapes, real newlines, a genuine `"a\nb"` preserved intact, quoted line numbers, and
+an unparseable replacement still refused.
+
+**4. The call signature is a second, independent problem.** 14 of 34 `run_skill_script` calls
+were malformed before any of them reached a script: 7 omitted `skill_name`, 6 passed
+`scripts/edit_lines.py` as `skill_name`, 1 passed the line number as `"123"`. The quoted
+integer is now accepted; the other two are a prompt problem, not a code one, and SKILL.md now
+states which argument is which with the exact error each mistake produces.
+
+`locate` also regressed here, through my own over-strict disambiguation: with several
+sandboxes on the box it refused with `more than one candidate`. cwd-walk is now treated as
+decisive, since the script starts inside the task's own sandbox, so a `workspace/` found by
+walking up from the cwd *is* that task's checkout. Verified locally against a layout with
+two sandboxes present.
+
+**Honest status: three defects deep in one lever, and no measurement yet of the thing it was
+built to test.** Each was invisible until the one in front of it was cleared - the path bug
+masked the escaping bug, which masked the signature bug. v18 would have been read as "line
+numbers do not help this model" and every number in it would have been wrong. The probe cost
+0.48 h and bought the knowledge that two of the three were there at all.

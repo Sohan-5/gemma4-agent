@@ -81,7 +81,7 @@ def resolve(rel, explicit=None):
 
     roots = candidate_roots()
     hits = [(how, r) for how, r in roots if os.path.exists(os.path.join(r, rel))]
-    if len(hits) == 1 or (hits and hits[0][0] == 'sys.executable'):
+    if len(hits) == 1 or (hits and hits[0][0] in ('sys.executable', 'cwd-walk')):
         how, r = hits[0]
         return os.path.join(r, rel), f'root {r} (found via {how})'
     if not hits:
@@ -91,11 +91,47 @@ def resolve(rel, explicit=None):
     return None, f'{rel} exists under more than one root ({tried}); pass --root to choose'
 
 
+def loose_int(s):
+    """Accept 123, "123" and '123'.
+
+    The model sometimes passes the line number already quoted, and argparse then rejects the
+    whole call with `invalid int value: '"123"'`, a message that tells it nothing about what
+    to do differently. Stripping the quotes costs nothing and keeps the edit alive.
+    """
+    return int(s.strip().strip('"').strip("'"))
+
+
+def unescape(text):
+    r"""Turn literal backslash escapes into the characters they stand for.
+
+    Measured in v19: the model passes `new_text` with its escape sequences written out as
+    text, so what arrives is one physical line holding the two characters backslash and n
+    where a newline belongs, and backslash-quote where a quote belongs. Every multi-line
+    replacement therefore ended as a single line ending in a backslash, and the parse check
+    refused it with `unexpected character after line continuation character`: 14 of the 15
+    refusals in that run (FINDINGS 26).
+
+    This is not applied blindly. main() keeps whichever reading of the argument leaves the
+    file parsing, so a replacement that really does contain a backslash-n inside a string
+    literal is left alone.
+    """
+    simple = {'n': '\n', 't': '\t', 'r': '\r', '"': '"', "'": "'", '\\': '\\'}
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == '\\' and i + 1 < len(text) and text[i + 1] in simple:
+            out.append(simple[text[i + 1]])
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return ''.join(out)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('path')
-    ap.add_argument('start_line', type=int)
-    ap.add_argument('end_line', type=int)
+    ap.add_argument('start_line', type=loose_int)
+    ap.add_argument('end_line', type=loose_int)
     ap.add_argument('new_text')
     ap.add_argument('--root', default=None)
     a = ap.parse_args(argv)
@@ -120,8 +156,27 @@ def main(argv=None):
         return 2
 
     i, j = a.start_line - 1, a.end_line           # j is exclusive, and == i for an insert
-    new = a.new_text if a.new_text.endswith('\n') else a.new_text + '\n'
-    out = ''.join(lines[:i]) + new + ''.join(lines[j:])
+
+    def assemble(text):
+        return ''.join(lines[:i]) + (text if text.endswith('\n') else text + '\n') + ''.join(lines[j:])
+
+    # Two readings of the same argument: as given, and with literal backslash escapes turned
+    # into the characters they stand for. Keep whichever one leaves the file parsing, so
+    # neither the model's escaping habit nor a genuine backslash in the replacement can
+    # break the edit. With no .py to parse, the text is used exactly as given.
+    out = assemble(a.new_text)
+    decoded = unescape(a.new_text)
+    if path.endswith('.py') and decoded != a.new_text:
+        try:
+            ast.parse(out)
+        except SyntaxError:
+            try:
+                ast.parse(assemble(decoded))
+            except SyntaxError:
+                pass
+            else:
+                print('# read the escape sequences in new_text as real newlines')
+                out = assemble(decoded)
 
     if path.endswith('.py'):
         try:
@@ -137,7 +192,8 @@ def main(argv=None):
     with open(path, 'w', encoding='utf-8') as f:
         f.write(out)
 
-    removed, added = j - i, len(new.splitlines())
+    # Count the lines that actually went in, which is the whole file minus what it kept.
+    removed, added = j - i, len(out.splitlines()) - (len(lines) - (j - i))
     print(f'OK: {a.path} lines {a.start_line}-{a.end_line}: '
           f'{removed} line(s) removed, {added} added.')
     lo, hi = max(0, i - 2), min(len(out.splitlines()), i + added + 2)

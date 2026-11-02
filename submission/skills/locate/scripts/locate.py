@@ -189,7 +189,7 @@ def resolve(rel, explicit=None):
 
     roots = candidate_roots()
     hits = [(how, r) for how, r in roots if os.path.exists(os.path.join(r, rel))]
-    if len(hits) == 1 or (hits and hits[0][0] == 'sys.executable'):
+    if len(hits) == 1 or (hits and hits[0][0] in ('sys.executable', 'cwd-walk')):
         how, r = hits[0]
         return os.path.join(r, rel), f'root {r} (found via {how})'
     if not hits:
@@ -212,7 +212,7 @@ def repo_root():
              if any(os.path.exists(os.path.join(r, m)) for m in markers)]
     if not cands:
         return None, 'no directory with a setup.py, pyproject.toml, .git or tests/ in it'
-    if len(cands) == 1 or cands[0][0] == 'sys.executable':
+    if len(cands) == 1 or cands[0][0] in ('sys.executable', 'cwd-walk'):
         how, r = cands[0]
         return r, f'found via {how}'
     return None, 'more than one candidate (' + ', '.join(r for _, r in cands) + '); pass --root'
