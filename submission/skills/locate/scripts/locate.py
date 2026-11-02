@@ -1,7 +1,7 @@
 """Rank the functions and classes most likely to need changing for an issue.
 
 Usage:
-    python3 locate.py "<keywords, identifiers or an error message from the issue>" [--root /workspace] [--top 12]
+    python3 locate.py "<keywords, identifiers or an error message from the issue>" [--root DIR] [--top 12]
 
 Pure standard library, so it runs in any sandbox. It parses every non-test .py
 file with `ast`, builds one search document per function/class (its name counts
@@ -136,14 +136,101 @@ def rank(docs, query, k1=1.4, b=0.75):
     return scored
 
 
+def candidate_roots():
+    """Every plausible repository root, best guess first.
+
+    The agent's prompt and the harness tools all speak of `/workspace`, but that path only
+    exists inside the harness's own resolution: a skill script is an ordinary subprocess and
+    sees the real filesystem, where the task's checkout lives at
+    /tmp/swegemma_sandbox_<id>/workspace. Hard-coding /workspace is why every edit-lines
+    call in v18 failed with `no such file` and why locate indexed its own scripts directory
+    (FINDINGS 25).
+
+    Each sandbox builds its own venv, so when the script is run with that venv's
+    interpreter, sys.executable names the task's sandbox exactly - no guessing between the
+    sandboxes of tasks running in parallel. The later entries are fallbacks in case it is
+    not, and the caller prints which one it used, so the traces say which layer fired.
+    """
+    import glob
+    out = []
+
+    exe = os.path.realpath(sys.executable)          # .../<sandbox>/venv/bin/python3
+    parts = exe.split(os.sep)
+    if 'venv' in parts:
+        box = os.sep.join(parts[:parts.index('venv')])
+        out.append(('sys.executable', os.path.join(box, 'workspace')))
+
+    here = os.path.realpath(os.getcwd())            # walk up looking for a workspace/
+    while True:
+        out.append(('cwd-walk', os.path.join(here, 'workspace')))
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+
+    out.append(('literal', '/workspace'))
+    for w in sorted(glob.glob('/tmp/*sandbox*/workspace')):
+        out.append(('tmp-glob', w))
+
+    seen, uniq = set(), []
+    for how, p in out:
+        if p not in seen and os.path.isdir(p):
+            seen.add(p)
+            uniq.append((how, p))
+    return uniq
+
+
+def resolve(rel, explicit=None):
+    """Return (abs_path, note). `rel` decides between roots: it must exist under one."""
+    if os.path.isabs(rel):
+        return rel, 'absolute path as given'
+    if explicit:
+        return os.path.join(explicit, rel), 'root given on the command line'
+
+    roots = candidate_roots()
+    hits = [(how, r) for how, r in roots if os.path.exists(os.path.join(r, rel))]
+    if len(hits) == 1 or (hits and hits[0][0] == 'sys.executable'):
+        how, r = hits[0]
+        return os.path.join(r, rel), f'root {r} (found via {how})'
+    if not hits:
+        tried = ', '.join(r for _, r in roots) or 'none'
+        return None, f'{rel} is not under any root I can see. Roots that exist: {tried}'
+    tried = ', '.join(r for _, r in hits)
+    return None, f'{rel} exists under more than one root ({tried}); pass --root to choose'
+
+
+def repo_root():
+    """Pick a root with no filename to disambiguate with.
+
+    Any sandbox workspace is a Python checkout, so a directory holding one of these markers
+    is the task's repository. sys.executable comes first and is decisive on its own; the
+    glob is last and is only taken when exactly one candidate matches, so two tasks running
+    in parallel can never silently search each other's checkout.
+    """
+    markers = ('setup.py', 'setup.cfg', 'pyproject.toml', '.git', 'tests')
+    cands = [(how, r) for how, r in candidate_roots()
+             if any(os.path.exists(os.path.join(r, m)) for m in markers)]
+    if not cands:
+        return None, 'no directory with a setup.py, pyproject.toml, .git or tests/ in it'
+    if len(cands) == 1 or cands[0][0] == 'sys.executable':
+        how, r = cands[0]
+        return r, f'found via {how}'
+    return None, 'more than one candidate (' + ', '.join(r for _, r in cands) + '); pass --root'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("query", nargs="+")
-    ap.add_argument("--root", default="/workspace" if os.path.isdir("/workspace") else ".")
+    ap.add_argument("--root", default=None)
     ap.add_argument("--top", type=int, default=12)
     a = ap.parse_args()
     query = " ".join(a.query)
-    docs = build_docs(a.root)
+    root, note = (a.root, "root given on the command line") if a.root else repo_root()
+    if root is None:
+        print(f"ERROR: cannot find the repository: {note}")
+        return 2
+    print(f"# searching {root} ({note})")
+    docs = build_docs(root)
     hits = rank(docs, query)
     if not hits:
         print("No matches. Try other identifiers from the issue, or `grep -rn` a distinctive string.")

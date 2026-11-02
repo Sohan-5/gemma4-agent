@@ -1297,3 +1297,59 @@ skill ok: locate
 
 Underscores are legal in the *script* filename, so `scripts/edit_lines.py` is unchanged -
 only the skill name is constrained.
+
+## 25. The skill scripts were addressing a path that does not exist (v18)
+
+The `edit-lines` arm ran: 32 tasks, 2 resolved, **7 of 32 produced a patch** against 28 of 32
+for the baseline. That is not a noisy difference, and the pre-registered criterion from
+section 24 ("failed edit share well below 47%, patch production holding near 28/32") is not
+merely missed - it cannot be evaluated, because **no edit ever took place**.
+
+Every one of the 33 `edit-lines` invocations that reached the script returned
+
+    ERROR: no such file: /workspace/fastapi/params.py
+
+The repository is not at `/workspace`. It is at `/tmp/swegemma_sandbox_<id>/workspace`, one
+sandbox per task, as the harness log shows. `/workspace` exists only inside the harness's own
+path resolution for `read_file`, `write_file` and `edit_file`; a skill script is an ordinary
+subprocess and sees the real filesystem. The agent prompt says `/workspace` and the model did
+everything it was told; the script was pointed at a directory that was never there.
+
+**The same bug has been in `locate` since it was written, and it silently disabled it.** Its
+root defaulted to `"/workspace" if os.path.isdir("/workspace") else "."`, so it always took
+the `.` branch, where `.` is the skill's own directory. Counting `locate` results across every
+run that has traces:
+
+| run | calls | "No matches" | indexed its own scripts/ | real repository hits |
+|---|---|---|---|---|
+| v15 (n=129) | 99 | 84 | 15 | **0** |
+| v16 (n=32)  | 26 | 23 | 3  | **0** |
+| v18 (n=32)  | 16 | 15 | 1  | **0** |
+
+In the one-in-six case where it did return something, the top-scoring file was
+`scripts/locate.py` itself, score 1.0.
+
+This re-reads two earlier conclusions. The locate-arm comparison in section 11 is not
+"with localisation help vs without"; it is **broken tool present vs absent**, and whatever it
+measured was the cost of the extra tool call, not the benefit of localisation. And the
+headroom analysis stands (localisation still gates everything: 13% resolved when a gold file
+is read, 3% when none is) but the lever aimed at it has never actually been tried.
+
+Fixed in both scripts with one layered resolver. Each sandbox builds its own venv, so when
+the script runs under that interpreter `sys.executable` names the task's sandbox exactly,
+which is decisive even with tasks running in parallel; then a walk up from the cwd looking
+for a `workspace/`; then the literal `/workspace`; then a glob of `/tmp/*sandbox*/workspace`,
+taken only when exactly one candidate matches, so two concurrent tasks can never silently
+search each other's checkout. The chosen root is printed on every call (`# editing <path>
+(found via sys.executable)`), so the next run's traces say which layer fired instead of
+leaving it to be inferred. Tested locally against a mock sandbox layout: edit, parse-refusal
+and missing-file paths all behave, and `locate` ranks a planted `super_len` at 25.1.
+
+**What this costs: v17 and v18, about 1.5 quota hours, and the credibility of section 11.**
+The lesson is the same one as v17's kebab-case crash, one level up. Both failures were in the
+seam between my code and the harness, not in either one, and both were invisible to a test of
+the script on its own. v17 I caught in 0.6 minutes because the harness refused to start.
+This one ran to completion, filled in a plausible results table, and would have been read as
+"line-addressed editing does not help this model" if the per-call outcomes had not been
+checked. **A null result is not a measurement until the manipulation check passes** - section
+16's rule, which I wrote, and which the edit-share check was supposed to be here.

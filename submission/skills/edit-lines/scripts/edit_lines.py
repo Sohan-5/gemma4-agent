@@ -1,7 +1,7 @@
 """Replace a range of lines in a file, addressed by line number.
 
 Usage:
-    python3 edit_lines.py <path> <start_line> <end_line> <new_text> [--root /workspace]
+    python3 edit_lines.py <path> <start_line> <end_line> <new_text> [--root DIR]
 
 `edit_file` asks for the existing text as `old_string` and fails when the model does not
 reproduce it exactly. Measured over the 129 dev tasks: 395 edit_file calls, 177 failures,
@@ -28,19 +28,83 @@ import os
 import sys
 
 
+def candidate_roots():
+    """Every plausible repository root, best guess first.
+
+    The agent's prompt and the harness tools all speak of `/workspace`, but that path only
+    exists inside the harness's own resolution: a skill script is an ordinary subprocess and
+    sees the real filesystem, where the task's checkout lives at
+    /tmp/swegemma_sandbox_<id>/workspace. Hard-coding /workspace is why every edit-lines
+    call in v18 failed with `no such file` and why locate indexed its own scripts directory
+    (FINDINGS 25).
+
+    Each sandbox builds its own venv, so when the script is run with that venv's
+    interpreter, sys.executable names the task's sandbox exactly - no guessing between the
+    sandboxes of tasks running in parallel. The later entries are fallbacks in case it is
+    not, and the caller prints which one it used, so the traces say which layer fired.
+    """
+    import glob
+    out = []
+
+    exe = os.path.realpath(sys.executable)          # .../<sandbox>/venv/bin/python3
+    parts = exe.split(os.sep)
+    if 'venv' in parts:
+        box = os.sep.join(parts[:parts.index('venv')])
+        out.append(('sys.executable', os.path.join(box, 'workspace')))
+
+    here = os.path.realpath(os.getcwd())            # walk up looking for a workspace/
+    while True:
+        out.append(('cwd-walk', os.path.join(here, 'workspace')))
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+
+    out.append(('literal', '/workspace'))
+    for w in sorted(glob.glob('/tmp/*sandbox*/workspace')):
+        out.append(('tmp-glob', w))
+
+    seen, uniq = set(), []
+    for how, p in out:
+        if p not in seen and os.path.isdir(p):
+            seen.add(p)
+            uniq.append((how, p))
+    return uniq
+
+
+def resolve(rel, explicit=None):
+    """Return (abs_path, note). `rel` decides between roots: it must exist under one."""
+    if os.path.isabs(rel):
+        return rel, 'absolute path as given'
+    if explicit:
+        return os.path.join(explicit, rel), 'root given on the command line'
+
+    roots = candidate_roots()
+    hits = [(how, r) for how, r in roots if os.path.exists(os.path.join(r, rel))]
+    if len(hits) == 1 or (hits and hits[0][0] == 'sys.executable'):
+        how, r = hits[0]
+        return os.path.join(r, rel), f'root {r} (found via {how})'
+    if not hits:
+        tried = ', '.join(r for _, r in roots) or 'none'
+        return None, f'{rel} is not under any root I can see. Roots that exist: {tried}'
+    tried = ', '.join(r for _, r in hits)
+    return None, f'{rel} exists under more than one root ({tried}); pass --root to choose'
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('path')
     ap.add_argument('start_line', type=int)
     ap.add_argument('end_line', type=int)
     ap.add_argument('new_text')
-    ap.add_argument('--root', default='/workspace')
+    ap.add_argument('--root', default=None)
     a = ap.parse_args(argv)
 
-    path = a.path if os.path.isabs(a.path) else os.path.join(a.root, a.path)
-    if not os.path.isfile(path):
-        print(f'ERROR: no such file: {path}')
+    path, note = resolve(a.path, a.root)
+    if path is None or not os.path.isfile(path):
+        print(f'ERROR: cannot find {a.path}: {note}')
         return 2
+    print(f'# editing {path} ({note})')
 
     with open(path, encoding='utf-8') as f:
         src = f.read()
