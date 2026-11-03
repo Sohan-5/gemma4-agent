@@ -1408,3 +1408,34 @@ built to test.** Each was invisible until the one in front of it was cleared - t
 masked the escaping bug, which masked the signature bug. v18 would have been read as "line
 numbers do not help this model" and every number in it would have been wrong. The probe cost
 0.48 h and bought the knowledge that two of the three were there at all.
+
+### 25a. The locate bug covers every live run, not three (Nov 2)
+
+Section 25 reported the broken-`locate` count for the three runs whose traces were on hand.
+The early runs' traces were still in `runs/`, so checking them cost nothing. The bug covers
+**every live run this project has done**:
+
+| run | arm | locate calls | "No matches" | indexed its own scripts/ | real hits |
+|---|---|---|---|---|---|
+| v5 | full | 20 | 20 | 0 | **0** |
+| v6 | full + repro | 26 | 25 | 1 | **0** |
+| v7 | no_skill | 0 | - | - | - |
+| v8 | pipeline r1 | 25 | 18 | 7 | **0** |
+| v9 | pipeline r2 | 25 | 17 | 8 | **0** |
+| v15 | full, n=129 | 99 | 84 | 15 | **0** |
+| v16 | full + edit discipline | 26 | 23 | 3 | **0** |
+| v18 | edit-lines | 16 | 15 | 1 | **0** |
+| **total** | | **237** | **202** | **35** | **0** |
+
+237 invocations, zero real repository hits. **So the 2x2 ablation never compared "localiser
+on" against "localiser off".** It compared a localiser that returned nothing against no
+localiser at all, which is why `full` and `no_skill` were indistinguishable (FINDINGS 2,
+McNemar p = 1.000) - the two arms were the same arm.
+
+This is the sharpest version of the seam problem. The offline benchmark in section 1 is a
+real measurement of a *working* locate: 60.5% file hit@3 over 129 tasks, reproducible on
+CPU in about 0.1 s per task. The agent never once received those rankings. Offline
+validation of a component and in-harness behaviour of that component were two different
+things, and nothing in the resolve rate, the patch rate, the error columns or the harness
+error count could reveal the gap. Only the skill's own stdout could, and until v18 nothing
+read it.
