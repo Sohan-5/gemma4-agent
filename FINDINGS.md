@@ -1439,3 +1439,22 @@ validation of a component and in-harness behaviour of that component were two di
 things, and nothing in the resolve rate, the patch rate, the error columns or the harness
 error count could reveal the gap. Only the skill's own stdout could, and until v18 nothing
 read it.
+
+## 27. Paper drafted; next run decided (Nov 2)
+
+`paper/PAPER.md` drafts the paper-track writeup from measured results only, and
+`paper/PAPER_REVIEW.md` holds the claim-evidence map (21 claims, each traced to a FINDINGS
+section and a run directory), the eight claims we refuse to make and why, and the
+five-dimension adversarial self-review. No GPU was used.
+
+The story had to change. Applying the rule that every abstract and introduction claim must be
+traceable to a measurement leaves no improvement claim standing, so the paper is a
+measurement-validity contribution: the noise floor (FINDINGS 2, 20), the manipulation-check
+requirement (23), and the seam-failure class with the 237-call locate audit (25, 25a). The
+anchor is 10.9%, Wilson 6.6-17.4%.
+
+**Next run, decided with the user: the retrieval ablation re-run with a working localiser,
+both arms at n=129, ~8 quota-hours.** This is the comparison FINDINGS 25a showed we never
+actually made. It is first in the queue ahead of the `edit-lines` arm (~1.4 h), on the grounds
+that it converts the paper's largest hole into a result and the offline benchmark (60.5% file
+hit@3) predicts the arm should separate if anything will.

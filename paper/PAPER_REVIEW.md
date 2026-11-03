@@ -131,19 +131,25 @@ the one worth the space.
 
 ## 4. Word budget
 
-| | words |
-|---|---|
-| prose | 3,016 |
-| tables | 404 |
-| **total** | **3,420** |
-| limit | 3,000 |
+| | before trim | after trim |
+|---|---|---|
+| prose | 3,016 | **2,985** |
+| tables | 404 | 246 |
+| **total** | **3,420** | **3,231** |
+| limit | 3,000 | 3,000 |
 
-**Over by ~420 if the limit counts table cells.** The trim that costs the least evidence, in order:
+The ranked trim has been applied: the I1–I7 table became inline prose, §4.5's narrative was
+compressed to its table plus three sentences, §5's second paragraph was cut to the embedding
+result, and the 7-row locate audit was pooled to 4 rows. All 21 claims survive.
 
-1. Drop Table 1 (I1–I7) and name the interventions inline where first used: **−90**.
-2. Cut §4.5's narrative to the table plus three sentences, keeping all five numbers: **−150**.
-3. Cut §5 paragraph 2 to the embedding result only: **−90**.
-4. Cut §1 paragraph 1 to three sentences: **−60**.
-5. Trim §7 to four sentences: **−40**.
+**It delivered less than estimated.** The plan predicted −430 words and produced −189, because
+replacing a table with prose moves words rather than deleting them, and because several
+"cuts" merged sentences instead of dropping content.
 
-Total **−430**, landing at ~2,990 with every claim in §1 intact.
+**Where it now stands: prose is under the limit at 2,985; the total is 3,231.** Whether that
+passes depends on whether Kaggle counts table cells, which we have not verified. If it does,
+the cheapest remaining fix is to delete the §4.5 LoRA table (**−55**) and the §4.2 edit-size
+table (**−45**), whose numbers both already appear in the adjacent prose, and then cut ~130
+words from §4.4's narrative, which is the longest section at 460. That reaches ~3,000 without
+losing a claim — the per-band call counts would move to the artifacts, where FINDINGS 22 holds
+them.
