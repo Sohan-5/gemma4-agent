@@ -19,11 +19,11 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
 CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
-N_TASKS    = 8           # 4 for a smoke test, 32 for a real experiment, 129 for everything
+N_TASKS    = 4           # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = False      # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
-EDIT_LINES = True        # replace edit_file with the edit_lines skill, which addresses
+EDIT_LINES = False       # replace edit_file with the edit_lines skill, which addresses
                          # lines by number so no existing text has to be reproduced.
                          # edit_file failed 177 of 395 times over the 129 dev tasks, 150 of
                          # them `old_string not found` (FINDINGS 22), and asking the model
@@ -37,7 +37,7 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}_n{N_TASKS}_r{REPEAT}'
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}_n{N_TASKS}_r{REPEAT}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")

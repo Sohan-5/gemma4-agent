@@ -46,7 +46,9 @@ I5 then chose the 545 *densest* windows, maximising supervised characters per to
 
 ## 4. Results
 
-**Anchor.** No adapter, corrected prompt, all 129 tasks: **resolved 14/129 = 10.9% (Wilson 95% CI 6.6–17.4%)**, patch produced 115/129 = 89.1%, gold-file contact 82/129 = 63.6%, harness errors 0. The n=32 estimate it replaces was 9.4% (CI 3.2–24.2%): four times the tasks moved the point estimate 1.5 points and halved the interval. Per repository (resolved/patch/gold): fastapi 8/61/39, rich 5/42/31, requests 1/11/11, httpx 0/1/1. The agent almost always *acts* (89%), reaches the right file two thirds of the time, and converts that to a passing patch one time in six.
+**Anchor.** No adapter, corrected prompt, all 129 tasks: **resolved 14/129 = 10.9% (Wilson 95% CI 6.6–17.4%)**, patch produced 115/129 = 89.1%, gold-file contact 82/129 = 63.6%, harness errors 0 (Figure 1). The n=32 estimate it replaces was 9.4% (CI 3.2–24.2%): four times the tasks moved the point estimate 1.5 points and halved the interval. Per repository (resolved/patch/gold): fastapi 8/61/39, rich 5/42/31, requests 1/11/11, httpx 0/1/1. The agent almost always *acts* (89%), reaches the right file two thirds of the time, and converts that to a passing patch one time in six.
+
+![Figure 1: of 129 tasks, 14 never produce a patch, 33 more patch a file the fix does not need, and 68 more patch the right file wrongly, leaving 14 resolved.](fig1_funnel.png)
 
 ### 4.1 The noise floor, and what it invalidates
 
@@ -139,4 +141,4 @@ Two public efforts benchmark static retrieval on these tasks, one reporting 59 o
 
 A 4B agent in this harness resolves 10.9% of tasks (6.6–17.4%), acts on 89%, and reaches the right file on 64%. Six of seven interventions failed, and the instructive part is the distribution of reasons: one was swamped by noise we had not measured, three were ignored by the model, one was harmful in a way its headline metric could not show, and one was never tested at all because a component silently failed inside its sandbox for 237 consecutive invocations. We therefore recommend three defaults for small-model agent work: repeat one configuration against itself before comparing any two; pair every outcome test with a manipulation check on the targeted behaviour; and assert on each tool's own output, because a results table with zero harness errors is not evidence that the agent did what you think it did.
 
-**Artifacts.** Per-task CSVs and traces for every run, the localiser and its offline benchmark, the training-data converter with unit tests, the notebook builders, and a findings log recording each correction with its date and the claim it replaced.
+**Artifacts.** Per-task CSVs for every run and full per-task traces for the scaffold ablations, the localiser and its offline benchmark, the training-data converter with unit tests, the notebook builders, the figure script, and a findings log recording each correction with its date and the claim it replaced. One gap we flag rather than hide: the traces behind §4.2's call-level tables were analysed from a working directory that was not committed, and the evaluation kernel keeps only its latest output, so those specific traces are gone. The numbers stand as recorded, but until the re-run described in §6 they are reproducible only from the log, not from the artifacts.
