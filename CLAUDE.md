@@ -13,6 +13,28 @@ We are entering Google's Gemma 4 Developer Agent competition on Kaggle, targetin
 - After changing anything in `submission/`, regenerate the notebook with `python kaggle/build_nb.py` and rebuild the zip (see "Common commands").
 - Keep this file current: update "What is built so far" and the next-steps checklist when things change.
 
+## Division of work across sessions (set Nov 7, 2026)
+
+Two sessions share this repository. Keep to your own lane; both commit to `main`, so pull
+before writing and keep commits scoped to your own files.
+
+| | competition session | paper session |
+| --- | --- | --- |
+| owns | `submission/`, `kaggle/build*.py`, `runs/`, `FINDINGS.md` | `paper/` |
+| spends | Kaggle GPU quota (30 h/week) | **no Kaggle quota, no money** - CPU on the user's laptop |
+| goal | resolve rate on the hidden set, Dec 2 | the 3,000-word Writeup, Nov 11 |
+
+- **The competition session does not write the paper.** It records measurements in
+  `FINDINGS.md` and the paper session reads them from there.
+- **The paper session does not spend Kaggle quota.** Everything it needs is already
+  committed: per-task CSVs and traces under `runs/`, and the analysis scripts
+  `kaggle/{audit_locate,audit_edits,locqual,split,queries,locate_bench}.py`, all of which
+  are CPU-only and run offline against `runs/`.
+- Competition work takes priority when the two conflict (user, Nov 7).
+- The user's laptop GPU (Lenovo Legion 7 16IAX10) is **still unmeasured**. Nothing in the
+  paper's remaining work needs a GPU; a local 129-task E4B run is not a substitute for a
+  Kaggle arm and should not be assumed feasible until the VRAM is checked.
+
 ## Common commands
 
 ```bash
