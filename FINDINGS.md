@@ -1830,9 +1830,38 @@ session and re-measured here before being accepted.
 | **saw a failing test** | **72** | **55.8%** |
 | **edited again after seeing one** | **10** | **7.8%** |
 
-So 62 tasks watched their own fix fail and submitted anyway - and 62 is exactly the
-`right_place_wrong_patch` count in the same run. The agent is not blind to verification; it
-acquires the signal in 88% of tasks and then discards it.
+So 62 tasks watched their own fix fail and submitted anyway. The agent is not blind to
+verification; it acquires the signal in 88% of tasks and then discards it.
+
+**Correction: that 62 is not the `right_place_wrong_patch` 62.** Both sets have 62 members and I
+asserted they were the same tasks. They are not - inferring identity from equal counts is
+exactly the error this file keeps documenting. Reproduce with
+`python -I kaggle/audit_redset_overlap.py runs/v21/traces runs/v21/results_e4b_full_n129_r1.csv`:
+
+| | tasks |
+| --- | --- |
+| submitted on red, never retried | 62 |
+| band is `right_place_wrong_patch` | 62 |
+| **intersection** | **32** |
+| red-no-retry but not `right_place_wrong_patch` | 30 |
+| `right_place_wrong_patch` that did not submit on red | 30 |
+
+The red-no-retry set decomposes as 32 `right_place_wrong_patch`, 20 `wrong_place`, 5 `no_patch`
+and **5 resolved**. So the clean target for a retry loop is **32 tasks, not 62**: in the 20
+`wrong_place` cases the agent is repairing the wrong file and more attempts mostly buy worse
+patches, and the 5 resolved are tasks where submitting on red was *right* - the chosen test was
+wrong and the patch was not - which a retry loop can break. The optimistic bound is the union of
+the two sets, 92 of 129.
+
+**And the other 30 `right_place_wrong_patch` tasks fail a different way.** Decomposing all 62 of
+that band by what the agent's own testing did: 32 (51.6%) saw red and submitted anyway, **19
+(30.6%) ran a test that PASSED** and still failed the hidden tests, 6 (9.7%) never ran a test,
+and 5 (8.1%) saw red and retried. That 19 is test *selection*, not test *response*, and the
+step 6/7 change does nothing for it - step 3 takes whatever
+`grep -rn "<function name>" tests/ | head -5` returns first. A separate lever, not yet attempted.
+
+**Denominators, so the paper stays consistent:** 10 of the 72 who saw a failure retried = 13.9%;
+10 of 129 overall = 7.8%. For "does the agent respond to a red test", 13.9% is the right one.
 
 **The cause is our own step 6**, which ended: "Ignore failures your change did not cause." That
 clause cannot be evaluated by a 4B model - deciding whether a failure is caused by your edit is
@@ -1861,7 +1890,10 @@ step 7 submits once the test passes, two repairs are spent, or only unrelated fa
    instruction that actively told the agent to ignore failures, so it supports "our own
    instruction discarded the verification signal in 62 tasks" and not "4B agents ignore test
    feedback". The latter needs the fixed prompt measured in-harness.
-3. **Retrying is not free.** Mean tool calls in v21 was 12.5 against a 45-call cap and mean 109s
-   against a 300s cap, so there is headroom for two more edit attempts - but 48.7% of edit calls
-   fail (FINDINGS 30), so two retries may buy two more failures rather than a fix. The arm
-   measures whether the headroom converts; it is not a foregone gain.
+3. **Retrying is not free, and may be negative.** Mean tool calls in v21 was 12.5 against a
+   45-call cap and mean 109s against a 300s cap, so there is headroom for two more attempts -
+   but 48.7% of edit calls fail (FINDINGS 30), so two retries may buy two more failures. Two
+   measured cautions: **0 of the 10 tasks that retried spontaneously in v21 resolved** (n=10 and
+   unguided, so not evidence the loop fails, but no evidence it pays), and 5 tasks in the
+   red-no-retry set resolved *because* they submitted on red, which a mandatory retry loop
+   endangers. The addressable mass is 32 tasks and the downside is real.
