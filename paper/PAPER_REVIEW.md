@@ -326,3 +326,40 @@ classify from the command text plus stdout and stderr when present, otherwise `e
 never from `status` or `error_type`; a task's outcome is its last non-vacuous run, because that is
 the signal it held when it chose to submit; vacuous and unknown are printed as their own classes
 rather than folded away. It reconciles to all 129 tasks, which no earlier count did.
+
+
+---
+
+## 8. If the pending arm lands before submission
+
+The competition session's next 129-task arm carries **four unmeasured prompt and config changes
+at once**: the locate query guard, the step 6/7 retry rule, the edit-size rule, and the
+collected-nothing guard. It is a test of a configuration against v21's 10/129, **not a test of
+any hypothesis**, and a gain cannot be attributed to any single change.
+
+So if it lands in time, the paper may report it **only** in that form: as a configuration
+result with the four changes named, against the two-run pooled anchor and inside the §4.1 noise
+band unless it moves by more than roughly 11 points. It must not be written as evidence for any
+one of the rules. The ablation order the competition session recorded, if it ever runs one, is
+the locate guard first (its 63.2% is observational), then the retry rule (known downside: 3
+tasks resolved while submitting on red), keeping the edit-size and collected-nothing rules,
+which rest on 394 calls and 28 tasks respectively.
+
+**The manipulation check is pre-registered for once, rather than reconstructed afterwards.** The
+arm's check is whether the all-vacuous class shrinks from 28, which `audit_verification.py`
+already reports. If it does not shrink, a null on the retry rule is uninterpretable, because 28
+of 129 tasks cannot respond to an instruction about failing tests at all. That is §4.3's rule
+applied before the run instead of in hindsight, and it is the first time on this project that
+has happened.
+
+**Default if it does not land:** say nothing. The paper is complete without it, and §6 already
+records I1 as tested-and-null under a query distribution we have since changed.
+
+### A third instance for the conclusion's thesis
+
+Two of our shipped prompt rules trace back to our own bad numbers rather than to the model:
+the edit-size rule ("keep `old_string` to one line") came from a monotonic gradient that was an
+artifact of counting statusless calls in the denominator, and it pushed edits into the band with
+the highest failure rate; and the canned example query was added to fix a real defect and became
+the next one. The conclusion now names three instances where the cause was our own prose, which
+is a stronger and more specific claim than the two it carried before.
