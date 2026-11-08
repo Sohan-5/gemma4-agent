@@ -75,14 +75,18 @@ SEED         = 0
 SMOKE_STEPS  = 0         # 0 = full run. Measured 380 tok/s in v9; projection in FINDINGS 11.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
 N_KEEP       = 900       # windows kept, stratified by action; 0 = keep everything.
+SELECT_BY    = 'random'  # within each action class: 'random' (default) or 'density' (v11).
                          # The mix is preserved exactly at every size (measured locally over
                          # all 2,725 windows), so N_KEEP only buys coverage:
-                         #   544 -> 4.24M tokens,  6.0 quota-h
-                         #   900 -> 7.04M tokens,  9.9 quota-h   <- this run
-                         #  1100 -> 8.60M tokens, 12.1 quota-h
-                         #  2725 -> 25.0M tokens, 35.2 quota-h (over the weekly ceiling)
-                         # Quota hours are estimates: tokens / 395 tok/s measured in v10, x2
-                         # for Kaggle's GPU billing.
+                         #   544 -> 4.24M tokens,  3.0 quota-h
+                         #   900 -> 7.04M tokens,  5.0 quota-h   <- this run
+                         #  1100 -> 8.60M tokens,  6.1 quota-h
+                         #  2725 -> 25.0M tokens, 17.9 quota-h
+                         # tokens / 389 tok/s, the rate MEASURED in the v11 train run
+                         # (7.23M tokens in 309.5 min = 5.16 h). There is no x2: these runs
+                         # use machine_shape NvidiaL4, a single L4, which bills at wall
+                         # clock. The earlier table doubled it for L4x4 and so overstated
+                         # every row by 2x.
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
@@ -304,8 +308,11 @@ report(examples, 'all')
 # and in eval v11 produced a patch in 6 of 32 tasks against the baseline's 28 (McNemar
 # p = 3e-06). See FINDINGS.md 13 and 14.
 #
-# So match the full set's action mix by window count and spend the density preference only
-# inside each class, where it is a fair tie-break.
+# v11 matched the action mix but still sorted by density INSIDE each class, so the verbosity
+# bias survived stratification: the selected turns are the wordiest examples of each action.
+# Since verbosity is the measured v11 failure mechanism (317s vs 115s, 28 calls vs 15), the
+# density preference is dropped entirely and windows are sampled uniformly at random within
+# each action class. SELECT_BY = 'density' restores the v11 behaviour for a paired rerun.
 if N_KEEP and N_KEEP < len(examples):
     share = {k: v / len(examples)
              for k, v in collections.Counter(a for _, _, a in examples).items()}
@@ -313,12 +320,15 @@ if N_KEEP and N_KEEP < len(examples):
     for e in examples:
         by_act[e[2]].append(e)
     for v in by_act.values():
-        v.sort(key=lambda e: -sum(1 for x in e[1] if x != -100) / len(e[0]))
+        if SELECT_BY == 'density':
+            v.sort(key=lambda e: -sum(1 for x in e[1] if x != -100) / len(e[0]))
+        else:
+            random.Random(SEED + 1).shuffle(v)
     examples = [e for act, sh in share.items()
                 for e in by_act[act][:min(round(N_KEEP * sh), len(by_act[act]))]]
     random.Random(SEED).shuffle(examples)       # selection order must not become curriculum
     tk = report(examples, 'stratified')
-    print(f'projected at 395 tok/s: {tk/395/3600:.1f} h wall, {tk/395/3600*2:.1f} h quota')""")
+    print(f'projected at 389 tok/s: {tk/389/3600:.1f} h wall = quota (machine_shape NvidiaL4 bills wall clock)')""")
 
 md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
 code("""import math

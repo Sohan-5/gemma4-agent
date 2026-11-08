@@ -1648,3 +1648,61 @@ why 62 of 129 end in `right_place_wrong_patch` while 116 produce a patch.
 
 **Caveat on the 15 statusless calls.** They are counted out of the rate rather than guessed at.
 They are 3.7% of calls, so they cannot move the 48.7% by more than about two points either way.
+
+## 31. The LoRA was never evaluated under a working prompt, and the density bias survived stratification
+
+Two corrections to the record, both of which make the adapter a live question rather than a
+closed one. No GPU spent on either.
+
+**Both evaluations that condemned the adapter were confounded.** v11 and v12 ran against a
+system prompt whose step 4 told the agent to write a reproduction script to `/tmp`, which
+`write_file` cannot do (FINDINGS 18). In v12's traces that produced 54 of 56 `write_file` calls
+failing on `Path traversal detected` and **15 of 15 `edit_file` calls failing**, i.e. 100%. A
+run in which no edit can land cannot produce a patch, so v12's 0/32 patches measures the broken
+instruction, not the adapter. v11 almost certainly shares the defect; its 256 `/tmp` writes were
+never outcome-checked.
+
+That instruction is fixed (step 4 is now reproduce-inline with `python3 -c`), along with the
+`/workspace` skill path (FINDINGS 25), the escape handling (26), harness workspace pollution
+(28) and the canned query (29). **So the adapter has never been evaluated under a scaffold where
+the tools work.** The verdict "the adapter makes the agent worse" (FINDINGS 13) stands only for
+the scaffold it was measured in, and that scaffold had at least two defects fatal to editing.
+
+**The verbosity bias survived action stratification.** FINDINGS 15 replaced density sorting with
+stratification by action, but the selection still sorted by density *inside* each action class
+(`build_train_nb.py:316`), so the windows kept were the wordiest examples of each action. Median
+assistant prose over the full set is 105 characters against 886 in the density-selected set
+(FINDINGS 15), and verbosity is the measured v11 failure mechanism: 317 s against a 300 s cap
+and 28 tool calls against the baseline's 15. Fixing the mix without fixing the bias left the
+mechanism in place. Selection is now **uniform at random within each action class**
+(`SELECT_BY = 'random'`, with `'density'` kept to reproduce v11 exactly).
+
+**Rejected, because it is already measured.** A budget-aware filter keeping only trajectories
+that reach an edit within ~15 tool calls would buy nothing: FINDINGS 15 measured `calls_before`
+at median 13, mean 12.3, max 29, against a baseline agent averaging 15 calls. The windows
+already sit where the agent operates, and the budget-position hypothesis of FINDINGS 13 was
+tested and found wrong.
+
+**The cost table was overstated by 2x everywhere.** Every quota estimate for training doubled
+the wall clock for an L4x4 machine, but these kernels run `machine_shape: NvidiaL4`, a single
+L4, which bills at wall clock. Measured in the v11 train run: 7.23M tokens at 389 tok/s in
+309.5 min = **5.16 h**, against the 9.9 h the table projected for 900 windows. Corrected:
+
+| windows | tokens | quota h (measured rate) |
+| --- | --- | --- |
+| 544 | 4.24M | 3.0 |
+| 900 | 7.04M | 5.0 |
+| 1100 | 8.60M | 6.1 |
+| 2725 | 25.0M | 17.9 |
+
+So a corrected retrain plus a 129-task paired evaluation is about 8.7 quota-hours, not the ~15
+the old table implied. The adapter already trained (900 action-stratified windows, rank 16,
+loss 3.74 to 0.76) is intact in `gemma4-train`'s output, so **testing the existing adapter costs
+evaluation time only.**
+
+**Order, and the manipulation check.** Probe the existing adapter first under the corrected
+prompt. It is cheap and it is the control: the retrain targets verbosity, so the retrained
+adapter is only interpretable against a measurement of how verbose the density-selected one is
+under the same prompt. Before reading resolve on either, check that the intervention moved the
+behaviour it aimed at - median assistant prose per turn, tool calls per task, seconds per task.
+FINDINGS 23 is the precedent: a null outcome with no manipulation check is not a measurement.
