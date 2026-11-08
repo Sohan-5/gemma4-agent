@@ -23,6 +23,12 @@ N_TASKS    = 8           # 4 for a smoke test, 32 for a real experiment, 129 for
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = True       # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
+ADAPTER_KERNEL = 'gemma4-train-rand'   # which training kernel's output to take the adapter
+                         # from, by exact name. 'gemma4-train' is the v11 density-selected
+                         # adapter (FINDINGS 12); 'gemma4-train-rand' is the random-within-
+                         # action-class retrain (FINDINGS 31). Both stay attached so either
+                         # can be evaluated without retraining, and the assert below refuses
+                         # to guess between them.
 EDIT_LINES = False       # replace edit_file with the edit_lines skill, which addresses
                          # lines by number so no existing text has to be reproduced.
                          # edit_file failed 177 of 395 times over the 129 dev tasks, 150 of
@@ -160,13 +166,22 @@ else:
         assert hits == 3, 'NO_REPRO: expected 3 prompt edits, made ' + str(hits)
         txt = chr(10).join(out) + chr(10)
     open(p, 'w').write(txt)
-# adapters/: mounted from a training kernel's output. Found by globbing rather than by a
-# fixed mount path - four hard-coded /kaggle/input paths have broken runs in this project,
-# and the trained adapter lives under gemma4-train while the no-op probe lived under
-# gemma4-lora. Prefer the trained one when both are attached.
+# adapters/: mounted from a training kernel's output. Globbed rather than hard-coded - four
+# fixed /kaggle/input paths have broken runs here - but selected by EXACT kernel name, not by
+# a substring sort. With two training kernels attached, the old 'gemma4-train' not in q sort
+# key ranked gemma4-train and gemma4-train-rand equally (the first is a substring of the
+# second) and alphabetical order then silently picked the older adapter. Naming the kernel and
+# asserting a single match makes a wrong mount fail loudly instead of producing a clean,
+# plausible, wrong results table - the FINDINGS 25-29 lesson.
 _cands = sorted(glob.glob('/kaggle/input/**/adapters/main_lora/adapter_config.json',
                           recursive=True))
-_cands.sort(key=lambda q: ('gemma4-train' not in q, q))   # trained adapter first
+if USE_ADAPTER:
+    _want = [q for q in _cands
+             if ('/input/' + ADAPTER_KERNEL + '/') in q.replace(os.sep, '/')]
+    assert len(_want) == 1, (
+        'expected exactly one adapter from kernel ' + repr(ADAPTER_KERNEL)
+        + '; attached candidates: ' + repr(_cands))
+    _cands = _want
 ADAPTER_SRC = os.path.dirname(_cands[0]) if _cands else '(none attached)'
 ADAPTER_DST = '/kaggle/working/submission/adapters/main_lora'
 shutil.rmtree('/kaggle/working/submission/adapters', ignore_errors=True)

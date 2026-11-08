@@ -1756,3 +1756,65 @@ third consecutive case where an intervention was defeated by the seam rather tha
 **Honest limit:** n=8, so the 0/8 resolve is not a measurement of resolve. The call-level
 evidence is what carries this - 31 calls with 0 writes is decisive on its own terms, and that is
 why the instrumentation matters more than the task metric at this sample size.
+
+## 33. Under a working prompt the adapter is still catastrophic, and verbosity is confirmed as the mechanism (v23, 8-task probe)
+
+`runs/v23/`, E4B + the v11 density-selected adapter, `full` condition, the corrected prompt, 8
+tasks, 0.3 h. The adapter loaded and served: `discovered adapters: ['main_lora'] ranks [16]`.
+This is the first evaluation of the adapter under a scaffold whose tools work (FINDINGS 31).
+
+**The manipulation check first**, paired on the same 8 tasks against v21's no-adapter run with
+the same prompt. The adapter's hypothesised failure mode was verbosity, so this is the
+measurement that has to come before any outcome metric:
+
+| | adapter | base (v21) | ratio |
+| --- | --- | --- | --- |
+| median assistant prose, chars/turn | 1,200 | 637 | **1.9x** |
+| mean assistant prose, chars/turn | 2,486 | 1,203 | 2.1x |
+| mean seconds/task | 187.0 | 84.2 | 2.2x |
+| mean tool calls/task | 5.8 | 8.4 | 0.7x |
+
+**The mechanism is confirmed directly rather than inferred.** The adapter writes roughly twice
+as much prose per turn, takes twice as long, and makes *fewer* tool calls while doing it. It is
+spending the budget on narration instead of actions. FINDINGS 13 guessed this from timings; this
+measures the prose itself.
+
+**The outcome, on the same 8 tasks:**
+
+| | adapter | base (v21) |
+| --- | --- | --- |
+| produced a patch | **0/8** | 8/8 |
+| touched a gold file | 0/8 | 4/8 |
+| resolved | 0/8 | 1/8 |
+
+Patch production is completely separated: 8 discordant pairs, all in the same direction,
+**McNemar exact two-sided p = 0.0078**. So although n=8 cannot measure resolve, it is more than
+enough for this metric - complete separation at n=8 is significant, and no larger run is needed
+to establish that this adapter destroys patch production.
+
+**What this settles and what it does not.** FINDINGS 31 showed the v11 and v12 verdicts were
+confounded by a prompt instruction that made editing impossible, so the adapter's badness was
+not established. It now is, under a working prompt, with the mechanism measured. The withdrawal
+in FINDINGS 31 stands for the *old evidence*; this is new evidence reaching the same conclusion
+for a reason we can act on.
+
+**The falsifiable prediction, stated before the retrain is evaluated.** Selection is now uniform
+at random within each action class rather than densest-within-class (FINDINGS 31), and the
+training windows' median assistant prose differs sharply by selection rule: 886 characters in
+the density-selected set against 105 over the full set (FINDINGS 15). The adapter's output
+tracks its training distribution - 1,200 against a 637 base. So if verbosity is caused by the
+density bias, the retrained adapter should produce **shorter** turns than the v11 adapter, and
+plausibly shorter than the 637-character base, with seconds/task falling back toward 84 and
+patch production recovering toward 8/8. If prose stays near 1,200, the cause is distillation on
+this data at all, not the selection rule, and no amount of resampling will fix it - in which
+case lever 2 should be abandoned for this dataset rather than retried a third time.
+
+Retrain pushed as the **separate kernel `gemma4-train-rand`**, not a new version of
+`gemma4-train`, because a Kaggle kernel keeps only its latest output and overwriting would have
+destroyed the v11 adapter - 5.16 GPU-hours that cannot be re-derived and the control for this
+comparison. Both adapters now stay mounted, and `ADAPTER_KERNEL` in `kaggle/build_nb.py` selects
+between them **by exact kernel name with an assert on a single match**. The previous glob sorted
+on `'gemma4-train' not in q`, which ranks `gemma4-train` and `gemma4-train-rand` equally because
+the first is a substring of the second, and alphabetical order would then have silently
+evaluated the old adapter while the run name said otherwise - another clean, plausible, wrong
+results table of exactly the kind FINDINGS 25-29 are about.
