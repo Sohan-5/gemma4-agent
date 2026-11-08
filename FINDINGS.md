@@ -1897,3 +1897,44 @@ step 7 submits once the test passes, two repairs are spent, or only unrelated fa
    unguided, so not evidence the loop fails, but no evidence it pays), and 5 tasks in the
    red-no-retry set resolved *because* they submitted on red, which a mandatory retry loop
    endangers. The addressable mass is 32 tasks and the downside is real.
+
+## 35. The traces cannot be published, but the call-level tables can be made reproducible anyway
+
+The paper promises a public notebook for the Verifiability criterion, and every call-level table
+in it is computed from agent traces. Measured obstacle: **`runs/v21/traces` embeds 644,514
+characters - 629 KB - of verbatim task problem statements**, a mean of 4,996 per task, taken
+straight from Google's `tasks.jsonl`. `.gitignore` already refuses to redistribute that file
+under the competition rules, so publishing the traces as a Kaggle dataset would redistribute the
+same text by another route. The paper session's verified dataset list was 266 files and 20 MB, of
+which 257 are traces.
+
+**Resolution: publish the derived rows, not the traces.** `kaggle/export_calls.py` writes one
+row per tool call containing only what the audits actually consume - tool name, status, error
+class, `old_string` line count, the harness's match strategy, the skill and script names, and
+two booleans about whether a `locate` query matched the documentation example and whether a
+ranking came back. No problem statement, no file contents, no model prose. The longest field in
+the output is 180 characters and holds repository file paths, which are public open source rather
+than competition data.
+
+`runs/v21/calls.csv`: 1,791 tool calls over 129 tasks, 92 KB, against 9.4 MB of traces. Every
+number the paper quotes recomputes from it exactly:
+
+| table | from traces | from `calls.csv` |
+| --- | --- | --- |
+| edit failure rate | 48.7% (192/394) | 48.7% (192/394) |
+| `old_string not found` / not unique | 121 / 68 | 121 / 68 |
+| match strategy exact/unescaped/regex/flexible | 177/19/3/3 | 177/19/3/3 |
+| size bands 1 / 2-3 / 4-8 / 9+ | 45.7 / 42.7 / 43.8 / 60.3% | 45.7 / 42.7 / 43.8 / 60.3% |
+| locate calls, canned queries | 77 of 119 | 77 of 119 |
+| locate calls returning a ranking | 96 | 96 |
+
+**The honest limitation, which the paper must state rather than imply around.** A reader can
+recompute every table the paper prints. A reader cannot derive a *new* claim from the raw
+traces, because the raw traces are not available. That is weaker than full artifact release and
+the writeup should say so in those words, alongside the reason - the competition's own data
+rules - so the gap reads as a constraint we respected rather than one we hid.
+
+**Not published.** Whether to publish at all is the user's decision, not ours: it is
+outward-facing, it exposes method and measured results to competitors on the same leaderboard
+before the Dec 2 deadline, and the redistribution question above is exactly why it needed
+checking first. The artifact is prepared and sitting in the repository either way.
