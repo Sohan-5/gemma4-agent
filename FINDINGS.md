@@ -2009,3 +2009,51 @@ implementations and into a paper draft, because each implementation's output loo
 A harness envelope is not the component's result - the same confusion as `/workspace` in
 FINDINGS 25, and the strongest evidence yet that the seam-failure class generalises beyond the
 agent to the tools we use to measure it.
+
+## 37. Edit failure is U-shaped, and the rule we shipped steered edits into the worst band
+
+A denominator bug in my own `kaggle/audit_edits.py` hid this. The script incremented each size
+band's denominator for every `edit_file` call but could only count failures among the 394 with a
+status - and **all 15 statusless calls carry a one-line `old_string`**, so the 1-line band was
+scored 64/140 = 45.7% when it is 64/125 = **51.2%**. One wrong denominator in one band turned a
+U-shaped curve into a false threshold. Found by the paper session recomputing from
+`runs/v21/calls.csv`; verified here from the traces independently, and both paths now agree.
+
+| `old_string` | calls | failed | rate | `not found` | `not unique` |
+| --- | --- | --- | --- | --- | --- |
+| 1 line | 125 | 64 | **51.2%** | 20.0% | **30.4%** |
+| 2-3 lines | 96 | 41 | **42.7%** | 31.2% | 9.4% |
+| 4-8 lines | 105 | 46 | 43.8% | 32.4% | 11.4% |
+| 9+ lines | 68 | 41 | **60.3%** | **47.1%** | 13.2% |
+
+**Two opposing mechanisms, and the minimum is in the middle.** A one-line snippet is frequently
+not unique - non-uniqueness is 30.4% of 1-line calls against 9-13% everywhere else - so the edit
+is rejected for matching several places. A nine-line snippet cannot be reproduced character for
+character from a truncated `read_file`, so `not found` climbs to 47.1%. Failure is lowest at 2-8
+lines, where a snippet is distinctive without being long enough to mistype.
+
+**Our own prompt made this worse.** Step 5 said "Keep `old_string` to ONE line where you can and
+never more than three", which steers every edit into the 51.2% band or the 42.7% one and forbids
+the 4-8 range entirely. That instruction was written on the strength of FINDINGS 22's apparent
+32%-to-67% monotonic gradient, which FINDINGS 30 found did not replicate and which this finding
+now explains: the gradient was an artifact of the same kind of band accounting. So a prompt rule
+was derived from a measurement error, shipped, and left in place across every run since.
+
+The rule now reads: make `old_string` **two to eight lines**, long enough to appear exactly once
+and no longer, with an explicit warning not to shrink to one line "to be safe". Unmeasured
+in-harness.
+
+**That is the third unmeasured change now sitting in the build**, with the locate query guard
+(FINDINGS 29) and the step 6/7 retry rule (FINDINGS 34). The next 129-task arm therefore tests a
+*configuration*, not a hypothesis, and no single change can be credited if it gains. That is a
+deliberate trade: the user's priority is competition score over clean attribution, and all three
+changes are individually supported by call-level evidence from 394-1,791 calls rather than by
+task counts. If the arm gains, the cheapest ablation order is the locate guard first - it is the
+only one of the three with no direct behavioural evidence behind it yet, since FINDINGS 29's
+63.2% comes from an observational split rather than an intervention.
+
+**Pattern worth naming:** three of the last four defects were in the *measurement* code, not the
+agent - the band denominator here, the output-field confusion in FINDINGS 36, and the set-identity
+error in FINDINGS 34. Every one produced a plausible table, and two of them became prompt rules.
+The seam-failure class applies to analysis scripts at least as strongly as to agents, and an
+analysis script has no test suite at all.

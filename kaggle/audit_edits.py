@@ -65,6 +65,7 @@ def main():
     reasons = collections.Counter()
     strategies = collections.Counter()
     by_band = collections.defaultdict(lambda: [0, 0])
+    band_reason = collections.defaultdict(collections.Counter)
     read_files = collections.defaultdict(set)
     read_first = collections.Counter()
     tasks_with_edit = set()
@@ -81,7 +82,12 @@ def main():
         status = str(c.get('status'))
         old = str(args.get('old_string') or '')
         b = band(len(old.splitlines()) or 1)
-        by_band[b][0] += 1
+        # Only count a call in a band's denominator if it HAS a status. The 15 statusless
+        # calls all carry a 1-line old_string, so including them inflated that band's
+        # denominator to 140 and understated its failure rate as 45.7% when it is 51.2%.
+        # That single wrong denominator turned a U-shaped curve into a false threshold.
+        if status in ('ok', 'error'):
+            by_band[b][0] += 1
         tasks_with_edit.add(task)
         tasks_all_failed[task][0] += 1
         if status == 'ok':
@@ -91,7 +97,9 @@ def main():
             err += 1
             by_band[b][1] += 1
             tasks_all_failed[task][1] += 1
-            reasons[classify(c.get('error_message'))] += 1
+            _r = classify(c.get('error_message'))
+            reasons[_r] += 1
+            band_reason[b][_r] += 1
             p = args.get('filepath') or args.get('file_path') or ''
             read_first['already read' if p in read_files[task] else 'never read'] += 1
         else:
@@ -109,11 +117,16 @@ def main():
     for k, v in strategies.most_common():
         print(f'  {v:4d}  ({100*v/ok:4.1f}%)  {k}')
     print()
-    print('failure rate by old_string size:')
+    print('failure rate by old_string size (calls with a status only):')
     for b in ORDER:
         calls, bad = by_band[b]
         if calls:
-            print(f'  {b:10s} {calls:4d} calls  {bad:4d} failed  {100*bad/calls:5.1f}%')
+            nf = band_reason[b]['old_string not found']
+            nu = band_reason[b]['old_string not unique']
+            print(f'  {b:10s} {calls:4d} calls  {bad:4d} failed  {100*bad/calls:5.1f}%'
+                  f'   not-found {100*nf/calls:5.1f}%   not-unique {100*nu/calls:5.1f}%')
+    print('  U-shaped: a 1-line old_string is often not unique, a 9+ line one cannot be')
+    print('  reproduced exactly, and the minimum is 2-8 lines.')
     print()
     print('failed edits, was that file already read in this task?')
     for k, v in read_first.most_common():
