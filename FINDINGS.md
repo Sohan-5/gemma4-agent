@@ -1706,3 +1706,53 @@ adapter is only interpretable against a measurement of how verbose the density-s
 under the same prompt. Before reading resolve on either, check that the intervention moved the
 behaviour it aimed at - median assistant prose per turn, tool calls per task, seconds per task.
 FINDINGS 23 is the precedent: a null outcome with no manipulation check is not a measurement.
+
+## 32. The edit-lines arm is not worth 3.5 hours: 0 of 31 calls wrote anything (v22, 8-task probe)
+
+`runs/v22/`, E4B, `full` + `EDIT_LINES=True` (which removes `edit_file` and substitutes the
+`edit-lines` skill), 8 tasks, 0.3 h. The third probe in a row to pay for itself.
+
+**Outcome: 0 resolved, 6 of 8 produced no patch**, and the two patches that appeared were
+18,415 and 27,575 characters against v21's 4,214-character mean.
+
+**Nothing was written by the skill. 0 of 31 `edit-lines` calls reported a write.** The calls
+fail in three distinct ways, and only one of them is the skill's fault:
+
+| failure | calls | cause |
+| --- | --- | --- |
+| `SCRIPT_NOT_FOUND` | 14 | `file_path` was set to the *file to edit* (`fastapi/param_functions.py`, `src/httpx/_parsers.py`) instead of `scripts/edit_lines.py` |
+| `REFUSED: the result would not parse` | 15 | the syntax gate rejected the edit |
+| invented tool name | 1 | the model called `function_name: "edit-lines"` directly, which is not a tool |
+| other | 1 | |
+
+**The 14 `SCRIPT_NOT_FOUND` calls are an API-shape trap, not a model failure.** In
+`run_skill_script`, `file_path` names the *script inside the skill*, while the task at hand is
+"edit this file". The parameter name invites exactly the substitution the model made, and it
+made it on 45% of calls. More documentation is not the fix: FINDINGS 29 is what happens when
+documentation is made more concrete.
+
+**Some of the 15 refusals are the gate working correctly.** One asked to replace blank line 136
+of `src/requests/utils.py` with an indented statement, which cannot parse; refusing it is right,
+and under plain `edit_file` that edit would have silently produced a broken file. But the error
+message reports the failure of the *raw* reading even when the unescaped reading was tried and
+also failed, so the model is told "unexpected character after line continuation character" -
+unactionable - and it retried byte-identical calls three and four times in a row.
+
+**The huge patches are the fallback, and they are worse than failing.** With `edit_file` removed
+and the skill unusable, the model fell back to `write_file` and rewrote whole files: both
+patches touch exactly one real source file (`src/httpx/_parsers.py`, `rich/style.py`) and are 4
+to 6 times the size of a normal patch. No cache or scratch pollution is involved. A whole-file
+rewrite by a 4B model essentially never preserves correctness, so removing `edit_file` traded a
+48.7% per-call failure rate (FINDINGS 30) for a near-certain whole-task failure.
+
+**Decision: the `edit-lines` n=129 arm is cancelled**, saving 3.5 quota-hours. `edit_file` stays.
+This closes the intervention that FINDINGS 30 argued for on paper - 98.4% of edit failures are
+`old_string` matching problems that line addressing removes by construction - and the reason it
+fails is not the premise but the call shape. Any future attempt must reduce the call to
+something a 4B model can emit reliably, which means fewer arguments, not better docs; the four
+positional arguments plus two named ones are beyond it. Worth noting for the paper: this is the
+third consecutive case where an intervention was defeated by the seam rather than by its idea.
+
+**Honest limit:** n=8, so the 0/8 resolve is not a measurement of resolve. The call-level
+evidence is what carries this - 31 calls with 0 writes is decisive on its own terms, and that is
+why the instrumentation matters more than the task metric at this sample size.

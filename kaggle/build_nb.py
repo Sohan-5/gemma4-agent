@@ -22,8 +22,8 @@ CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline
 N_TASKS    = 8           # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
-USE_ADAPTER = False      # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
-EDIT_LINES = True        # replace edit_file with the edit_lines skill, which addresses
+USE_ADAPTER = True       # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
+EDIT_LINES = False       # replace edit_file with the edit_lines skill, which addresses
                          # lines by number so no existing text has to be reproduced.
                          # edit_file failed 177 of 395 times over the 129 dev tasks, 150 of
                          # them `old_string not found` (FINDINGS 22), and asking the model

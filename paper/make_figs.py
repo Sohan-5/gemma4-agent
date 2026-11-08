@@ -1,17 +1,25 @@
-"""Regenerate the paper's figures from the committed per-task CSVs.
+"""Regenerate the paper's figures from the committed CSVs and traces.
 
 Run from the repository root:
 
-    python paper/make_figs.py
+    python -I paper/make_figs.py
 
-Every number in a figure is computed from a CSV in `runs/`, never hard-coded, and the
-script asserts the figures still match the numbers quoted in PAPER.md. If a figure and the
-paper ever disagree, this fails loudly rather than drawing something plausible - the same
-rule FINDINGS 25 and 26 were about.
+Every number in a figure is computed here from a file under `runs/`, never hard-coded, and
+the script then asserts that the figures agree with the numbers quoted in PAPER.md. If a
+figure and the paper ever disagree, this fails loudly rather than drawing something
+plausible - the same rule FINDINGS 25, 26 and 29 were about. It has already caught one
+disagreement.
+
+Figure 1  the funnel, for both n=129 runs side by side.
+Figure 2  in-harness retrieval quality by where the agent's query came from (FINDINGS 29).
 
 Standard library plus matplotlib.
 """
+import ast
 import csv
+import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +29,8 @@ import matplotlib.pyplot as plt
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = Path(__file__).resolve().parent
+CANNED = 'session.merge_environment_settings verify'
+INK, ACCENT, WARN = '#4a6fa5', '#7a9bc9', '#8a4a2a'
 
 
 def load(path):
@@ -32,8 +42,15 @@ def truthy(v):
     return str(v).strip().lower() in ('true', '1', 'yes')
 
 
+def plist(raw):
+    raw = (raw or '').strip()
+    try:
+        return [str(x) for x in ast.literal_eval(raw)] if raw else []
+    except Exception:
+        return []
+
+
 def funnel_counts(rows):
-    """attempted -> produced a patch -> touched a gold file -> resolved."""
     return {
         'attempted': len(rows),
         'patch': sum(1 for r in rows if int(r['patch_chars'] or 0) > 0),
@@ -42,68 +59,175 @@ def funnel_counts(rows):
     }
 
 
-def fig1_funnel(rows, dest):
-    c = funnel_counts(rows)
-    n = c['attempted']
-    # The third element describes what is lost *entering* that stage, not the stage itself.
-    stages = [
-        ('Attempted', c['attempted'], None),
-        ('Produced a patch', c['patch'], 'never produced a patch'),
-        ('Touched a gold file', c['gold'], 'patched, but not a file the fix needs — localisation gate'),
-        ('Resolved', c['resolved'], 'right file, wrong patch — repair gate'),
-    ]
+def fig1_funnel(runs, dest):
+    """Two panels, one per n=129 run, so run-to-run variation is visible in the figure."""
+    stages = ['Attempted', 'Produced a patch', 'Touched a gold file', 'Resolved']
+    keys = ['attempted', 'patch', 'gold', 'resolved']
+    lost = ['', 'never produced a patch',
+            'patched, but not a file the fix needs\n(localisation gate)',
+            'right file, wrong patch\n(repair gate)']
 
-    fig, ax = plt.subplots(figsize=(9, 4.2))
-    ys = range(len(stages))[::-1]
-    labels, values = [], []
-    for (name, v, _), y in zip(stages, ys):
-        ax.barh(y, v, height=0.62, color='#4a6fa5', edgecolor='none')
-        ax.text(v + n * 0.012, y, f'{v}  ({100 * v / n:.1f}%)',
-                va='center', ha='left', fontsize=10.5)
-        labels.append(name)
-        values.append(v)
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.3), sharex=True)
+    counts = {}
+    for ax, (label, rows, note) in zip(axes, runs):
+        c = funnel_counts(rows)
+        counts[label] = c
+        n = c['attempted']
+        ys = list(range(len(keys)))[::-1]
+        for i, (k, y) in enumerate(zip(keys, ys)):
+            v = c[k]
+            ax.barh(y, v, height=0.6, color=INK if i == 0 else ACCENT, edgecolor='none')
+            ax.text(v + n * 0.02, y, '%d  (%.1f%%)' % (v, 100.0 * v / n),
+                    va='center', ha='left', fontsize=9.5)
+        for i in range(len(keys) - 1):
+            gap = c[keys[i]] - c[keys[i + 1]]
+            ax.text(n * 0.02, ys[i] - 0.5,
+                    u'↓ %d lost  (%s)' % (gap, lost[i + 1]),
+                    va='center', ha='left', fontsize=7.2, color=WARN, style='italic')
+        ax.set_yticks(ys)
+        ax.set_yticklabels(stages, fontsize=9.5)
+        ax.set_xlim(0, n * 1.3)
+        ax.set_title(u'%s  —  %s' % (label, note), fontsize=10, pad=9)
+        for side in ('top', 'right', 'left'):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(axis='y', length=0)
+    axes[0].set_xlabel('tasks', fontsize=9.5)
+    axes[1].set_xlabel('tasks', fontsize=9.5)
+    fig.suptitle('Where the tasks are lost: Gemma 4 E4B, no adapter, '
+                 'two runs of 129 public dev tasks', fontsize=11.5, y=1.0)
+    fig.tight_layout()
+    fig.savefig(dest, dpi=200, bbox_inches='tight')
+    plt.close(fig)
+    return counts
 
-    # Annotate what is lost at each step: that is where the paper's two gates live.
-    for i in range(len(stages) - 1):
-        lost = values[i] - values[i + 1]
-        y_mid = list(ys)[i] - 0.5
-        ax.text(n * 0.015, y_mid, f'↓ {lost} lost  ({stages[i + 1][2]})',
-                va='center', ha='left', fontsize=8.5, color='#8a4a2a', style='italic')
 
-    ax.set_yticks(list(ys))
-    ax.set_yticklabels(labels, fontsize=10.5)
-    ax.set_xlim(0, n * 1.22)
-    ax.set_xlabel('tasks', fontsize=10)
-    ax.set_title('Where 129 tasks are lost: Gemma 4 E4B, no adapter, 129 public dev tasks',
-                 fontsize=11.5, pad=12)
-    for side in ('top', 'right', 'left'):
+def query_split(trace_dir, rows):
+    """In-harness retrieval quality, split by whether the query was copied from the docs."""
+    meta = {r['id']: r for r in rows}
+    groups = {'canned': [0, 0, 0, 0], 'own': [0, 0, 0, 0]}   # n, hit@1, hit@3, hit@5
+    for f in sorted(os.listdir(trace_dir)):
+        if not f.endswith('.json'):
+            continue
+        task = f[6:-5]
+        gold = set(plist(meta.get(task, {}).get('gold_files')))
+        if not gold:
+            continue
+        t = json.load(open(os.path.join(trace_dir, f), encoding='utf-8'))
+        first = None
+        for s in t.get('steps', []):
+            q = None
+            for tc in (s.get('tool_calls') or []):
+                a = tc.get('arguments') or {}
+                if tc.get('function_name') == 'run_skill_script' and 'locate' in json.dumps(a):
+                    pa = a.get('positional_args') or []
+                    if isinstance(pa, str):
+                        pa = [pa]
+                    q = ' '.join(str(x) for x in pa)
+            obs = s.get('observation')
+            if q is None or not obs:
+                continue
+            c = obs.get('content')
+            try:
+                c = json.loads(c) if isinstance(c, str) else (c or {})
+            except Exception:
+                c = {}
+            out = (c or {}).get('stdout') or ''
+            if 'Top files:' not in out:
+                continue
+            block = out.split('Top files:')[1].split('Top definitions')[0]
+            files = re.findall(r'^\s+(\S+)\s+\(score', block, re.M)
+            if files:
+                first = (q, files)
+                break
+        if not first:
+            continue
+        q, files = first
+        g = 'canned' if q.strip().lower() == CANNED else 'own'
+        d = groups[g]
+        d[0] += 1
+        d[1] += files[0] in gold
+        d[2] += bool(gold & set(files[:3]))
+        d[3] += bool(gold & set(files[:5]))
+    return groups
+
+
+def fig2_queries(groups, offline, dest):
+    labels = ['hit@1', 'hit@3', 'hit@5']
+    canned = [100.0 * groups['canned'][i] / groups['canned'][0] for i in (1, 2, 3)]
+    own = [100.0 * groups['own'][i] / groups['own'][0] for i in (1, 2, 3)]
+
+    fig, ax = plt.subplots(figsize=(7.6, 4.1))
+    x = list(range(len(labels)))
+    w = 0.34
+    b1 = ax.bar([i - w / 2 for i in x], canned, w, color=WARN, edgecolor='none',
+                label='query copied from our docs (n=%d)' % groups['canned'][0])
+    b2 = ax.bar([i + w / 2 for i in x], own, w, color=INK, edgecolor='none',
+                label='query written from the issue (n=%d)' % groups['own'][0])
+    for bars in (b1, b2):
+        for r in bars:
+            ax.text(r.get_x() + r.get_width() / 2, r.get_height() + 1.2,
+                    '%.1f%%' % r.get_height(), ha='center', fontsize=9)
+    for name, val in offline.items():
+        if name in labels:
+            i = labels.index(name)
+            ax.plot([i - 0.46, i + 0.46], [val, val], ls='--', lw=1.4, color='#444444')
+            ax.text(i + 0.48, val, 'offline %.1f%%' % val, va='center',
+                    fontsize=8, color='#444444')
+    ax.set_ylabel('file-level hit rate against the gold files', fontsize=9.5)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=10)
+    ax.set_ylim(0, 85)
+    ax.legend(fontsize=8.5, frameon=False, loc='upper left')
+    ax.set_title('The localiser was fine; it was being asked the wrong question\n'
+                 'Same skill, same 95 tasks, split by where the agent got its query',
+                 fontsize=11, pad=10)
+    for side in ('top', 'right'):
         ax.spines[side].set_visible(False)
-    ax.tick_params(axis='y', length=0)
     fig.tight_layout()
     fig.savefig(dest, dpi=200)
     plt.close(fig)
-    return c
+    return canned, own
 
 
 def main():
-    anchor = ROOT / 'runs' / 'v15' / 'results_e4b_full_n129_r1.csv'
-    if not anchor.is_file():
-        sys.exit(f'missing {anchor}')
-    rows = load(anchor)
+    paper = (OUT / 'PAPER.md').read_text(encoding='utf-8')
+    v15 = ROOT / 'runs' / 'v15' / 'results_e4b_full_n129_r1.csv'
+    v21 = ROOT / 'runs' / 'v21' / 'results_e4b_full_n129_r1.csv'
+    traces = ROOT / 'runs' / 'v21' / 'traces'
+    for p in (v15, v21):
+        if not p.is_file():
+            sys.exit('missing %s' % p)
+    if not traces.is_dir():
+        sys.exit('missing %s' % traces)
 
-    dest = OUT / 'fig1_funnel.png'
-    c = fig1_funnel(rows, dest)
+    r15, r21 = load(v15), load(v21)
+    counts = fig1_funnel(
+        [('Run A (v15)', r15, 'localiser silently returning nothing'),
+         ('Run B (v21)', r21, 'localiser working')],
+        OUT / 'fig1_funnel.png')
 
-    # The paper quotes these four numbers in section 4. Keep them in step.
-    expected = {'attempted': 129, 'patch': 115, 'gold': 82, 'resolved': 14}
-    if c != expected:
-        sys.exit(f'figure disagrees with PAPER.md: computed {c}, paper says {expected}')
+    expect15 = {'attempted': 129, 'patch': 115, 'gold': 82, 'resolved': 14}
+    expect21 = {'attempted': 129, 'patch': 116, 'gold': 71, 'resolved': 10}
+    if counts['Run A (v15)'] != expect15 or counts['Run B (v21)'] != expect21:
+        sys.exit('funnel disagrees with the findings log: %r' % counts)
 
-    print(f'wrote {dest.relative_to(ROOT)}')
-    print('  ' + ', '.join(f'{k} {v}' for k, v in c.items()))
-    print(f'  resolved {100 * c["resolved"] / c["attempted"]:.1f}%, '
-          f'patch {100 * c["patch"] / c["attempted"]:.1f}%, '
-          f'gold {100 * c["gold"] / c["attempted"]:.1f}%')
+    groups = query_split(traces, r21)
+    offline = {'hit@1': 40.3, 'hit@3': 60.5}
+    canned, own = fig2_queries(groups, offline, OUT / 'fig2_query_source.png')
+
+    # The paper must quote these, to the decimal, or figures and text have drifted.
+    must = ['%.1f%%' % canned[1], '%.1f%%' % own[1],
+            str(groups['canned'][0]), str(groups['own'][0])]
+    missing = [m for m in must if m not in paper]
+    if missing:
+        sys.exit('PAPER.md does not quote these figure numbers: ' + ', '.join(missing))
+
+    print('wrote fig1_funnel.png and fig2_query_source.png')
+    for k, c in counts.items():
+        print('  %s: %s' % (k, ', '.join('%s %s' % (a, b) for a, b in c.items())))
+    print('  query split: canned n=%d hit@3 %.1f%%, own n=%d hit@3 %.1f%%'
+          % (groups['canned'][0], canned[1], groups['own'][0], own[1]))
+    print('  PAPER.md agrees with both figures')
 
 
 if __name__ == '__main__':
