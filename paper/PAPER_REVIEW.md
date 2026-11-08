@@ -45,11 +45,13 @@ Last reconciled against `PAPER.md` on Nov 7 2026, after FINDINGS 29–32.
 | **C25** | **I7 (line-addressed editing) is uninvocable: 0 of 31 calls wrote anything, 14 on an API-shape trap** | v22 8-task probe, call-level | FINDINGS 32, `runs/v22` | **supported at call level**; the 0/8 resolve is explicitly *not* claimed |
 | **C26** | **Our gold files are mostly large — median 966 lines, 61% at 600+, longest 5,693 — so a concurrent entrant's "retrieval only pays above a context-saturation threshold" does not explain our null** | `total_lines` from every `read_file` observation, 88 of 129 tasks sizeable | `kaggle/audit_filesize.py` on `runs/v21` | **supported for the file-size distribution** |
 | **C27** | Resolve falls with gold-file size | `kaggle/audit_filesize.py` | Same audit | **cut from the paper** — 5 and 4 resolved tasks, inside the noise floor, and conditional on having read a gold file; the size *distribution* (C26) is all that survives |
-| **C28** | ~~114 of 129 run pytest and 72 saw a test fail, but only 10 of those 72 edited again~~ **40 saw a genuinely failing test; 32 of those submitted without editing again** | v21 traces, call-level, re-measured in this session | FINDINGS 34, `kaggle/audit_rpwp_testing.py` | **CORRECTED DOWNWARD.** The first count's red-test pattern matched the harness's own `"status": "error"` envelope, including 33 runs where pytest collected **zero tests**. The paper now states 40/32 and says what the first count did wrong |
+| **C28** | **About 40 tasks ended on a failing test (41 by the canonical classifier) and 30 of those submitted without editing again; 28 further tasks ran only vacuous tests and got no signal at all** | v21 traces, reconciling to all 129 tasks | FINDINGS 36, `kaggle/audit_verification.py`, verified here | **CORRECTED TWICE.** Counts of 72, 52, 41 and 13 came from four implementations; the paper now says “about 40” and names the 13 unclassifiable tasks as the error bar |
 | **C29** | **It is behaviour, not budget: all 32 had 15+ of 60 tool calls unspent, median 10 used** | Same, re-measured over the corrected set | `kaggle/audit_rpwp_testing.py` | **supported** |
 | **C30** | **About a third of those 32 cite our own prompt as their reason for submitting on a red test** | Thinking immediately before `submit_patch` | `kaggle/audit_submit_reason.py` plus an independent reimplementation here | **supported as self-report only.** Two classifiers over different base sets both land near 31% (19/62 and 10/32), so the share is robust while the absolute count was not. A keyword classifier over model thinking cannot establish causation |
 | **C34** | **The band has two distinct mechanisms: of 62 right-place-wrong-patch tasks, 17 saw red and submitted, 21 ran a test that PASSED and still failed, 20 got no verification signal at all (14 collected nothing, 6 never tested), 4 retried** | v21 traces | `kaggle/audit_rpwp_testing.py` | **supported.** Only the first group is addressable by changing how feedback is handled |
 | **C35** | A test command that collects zero tests is not a verification signal, however the harness labels its exit | 14 of 62 band tasks, plus 33 of the original 72 | `kaggle/audit_rpwp_testing.py` | **supported, and it is why C28 moved** |
+| **C36** | **The harness returns a command’s output in `stdout` on a zero exit and in `error_message`, with no `stdout` key, on a non-zero one — and 76 of 144 test runs take the second shape** | Counted directly over v21: 68 runs (True, status ok) vs 76 (no stdout, status error), disjoint | Verified in this session | **supported, and it is the root cause of every count above.** A run reporting failures is exactly one that exits non-zero, so the failing runs are precisely the ones whose output moves |
+| **C37** | 1 of 11 retries resolved, and 3 tasks that submitted on red resolved anyway | `kaggle/audit_verification.py` | Same | **supported.** Replaces the earlier “0 of 8”; a repair loop has something to break as well as to gain |
 | **C31** | **The adapter's targeted behaviour moved: median assistant prose 1,200 chars/turn vs 637, seconds 187 vs 84, tool calls DOWN 5.8 vs 8.4** | v23 vs v21, paired on the same 8 tasks | FINDINGS 33, `kaggle/audit_verbosity.py` | **supported, verified independently in this session** |
 | **C32** | **Patch production separates completely: 0/8 against 8/8, McNemar exact p=0.0078** | Same pairing | `kaggle/audit_verbosity.py` | **supported.** n=8 cannot measure resolve and the paper says so; complete separation is significant on patch production alone |
 | **C33** | The v23 run used the corrected prompt, so it is not subject to the `/tmp` confound that voided v11/v12 | System prompt in the v23 traces: step 4 is reproduce-inline; the only `/tmp` mention is the warning that `write_file` rejects it | Checked directly in `runs/v23/traces` | **verified in this session before C31/C32 were used** |
@@ -75,6 +77,8 @@ the paper now says so and reports the 22 separately. The zero-real-hits claim is
 | "Large files cause repair failure" | C27 was correlational, underpowered and conditional on having read a gold file; large modules may simply hold harder bugs. Cut rather than hedged. |
 | "Our prompt caused 30.6% of premature submissions" | C30 is the model's *stated* reason. Removing the instruction is a better-motivated change than the five inert prompt arms before it, but the causal claim needs the arm. |
 | "Adding a repair loop would raise the resolve rate" | 0 of the 10 spontaneous retries resolved. The loop is absent and cheap to add; that it works is untested. |
+| **"Exactly N tasks submitted on a red test"** | Four implementations gave 72, 52, 41 and 13. The paper says about 40 and names the 13 unclassifiable tasks; a precise figure is not available. |
+| "A retry loop would raise the resolve rate" | 1 of 11 retries resolved, 3 red submissions resolved anyway, and 28 tasks never go red at all. Untested, with a known downside and a bounded target. |
 | **"62 tasks submitted on a red test"** | The original 62 and 72 were inflated by vacuous and harness-level errors. The defensible figures are 32 and 40. |
 | "The retry fix addresses 62 tasks" | Its target inside the band is 17, and 3 tasks that submitted on red RESOLVED anyway — their chosen test was wrong, not their patch — so a mandatory retry loop has a measured downside. |
 | **"4B agents ignore test feedback"** | The run that produced C28 contained an instruction to ignore failures and to submit regardless. It measures our prompt, not the model. The paper says so explicitly; the corrected prompt is unmeasured in-harness, and the competition session is running it as an isolated arm. |
@@ -177,9 +181,9 @@ Measured with `python -I paper/wordcount.py paper/PAPER.md`, never estimated.
 
 | | at handover | after the rewrite | after C26 and C28-C30 |
 |---|---|---|---|
-| prose | 3,014 | 2,995 | **2,994** |
+| prose | 3,014 | 2,995 | **2,998** |
 | table cells | 128 | 222 | 222 |
-| **prose + tables** | 3,142 | 3,217 | 3,216 |
+| **prose + tables** | 3,142 | 3,217 | 3,239 |
 | limit | 3,000 | 3,000 | 3,000 |
 
 Two rounds of additions were paid for without losing a claim: the file-size test (237 words) by
@@ -264,7 +268,7 @@ from a checkout, which the Artifacts section should then say.
 
 ---
 
-## 7. The red-test count, and why three sessions got it wrong
+## 7. The red-test count, and why four implementations disagreed
 
 Worth recording, because it is the paper's own thesis landing on the paper twice more.
 
@@ -291,3 +295,34 @@ component's result**, which is the same confusion as `/workspace` in FINDINGS 25
 What survived: the share citing our instruction (~31%, from two independent classifiers over
 different base sets), the budget finding (all 32 had headroom), and the direction. What did not:
 the magnitudes, and the claim that the retry fix addresses 62 tasks.
+
+
+### 7a. The root cause, found after the draft had already shipped the number twice
+
+The harness returns a command's output in **`stdout`** when it exits zero, and in
+**`error_message`, with no `stdout` key at all**, when it exits non-zero. Over v21's 144 test
+runs the two shapes are disjoint: 68 and **76**. A run that reports test failures is exactly one
+that exits non-zero, so **the failing runs are precisely the ones whose output moves.**
+
+That single fact explains four different answers to one question:
+
+| implementation | reads | answer | why it is wrong |
+|---|---|---|---|
+| broad regex over the whole record | everything | 72 | also matches the envelope's own `"status": "error"`, and pytest exits non-zero when it collects nothing |
+| broad regex, loosened | everything | 52 | same, differently tuned |
+| strict markers plus a vacuous filter | stdout, stderr, error_message | 41 | closest, but 13 tasks resist classification |
+| strict markers, stdout only | stdout | 13 | silently blind to all 76 moved runs |
+
+None of the four looked broken from its output. Each printed a complete, plausible table, which
+is the §4.4 signature exactly — and this instance is on the **measurement** side rather than the
+agent's, which is the strongest evidence in the paper that the class is not about agents at all.
+It cost four implementations, three sessions and two published numbers to find, and the rule that
+would have caught it immediately is one the paper already states: read what the outcome codes
+mean before counting them.
+
+The canonical classifier is `kaggle/audit_verification.py`, and its definitions are written into
+the script so this stops moving: a test run is a `run_command` mentioning pytest or unittest;
+classify from the command text plus stdout and stderr when present, otherwise `error_message`,
+never from `status` or `error_type`; a task's outcome is its last non-vacuous run, because that is
+the signal it held when it chose to submit; vacuous and unknown are printed as their own classes
+rather than folded away. It reconciles to all 129 tasks, which no earlier count did.
