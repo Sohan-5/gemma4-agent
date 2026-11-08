@@ -43,6 +43,8 @@ Last reconciled against `PAPER.md` on Nov 7 2026, after FINDINGS 29–32.
 | **C23** | **In-harness hit@3 is 21.1% for a query copied from our docs against 63.2% for one written from the issue, z=3.60 p=0.0003** | 95 tasks with a usable ranking, v21 traces | FINDINGS 29 | **supported**, with the observational caveat stated in the paper |
 | **C24** | **A benchmark-input mismatch is a distinct failure class from the four seam defects, with its own one-line detection protocol** | C23 + the offline benchmark's input being the raw problem statement vs 2.4 words deployed | FINDINGS 29 | **supported as a characterisation**, argued not measured |
 | **C25** | **I7 (line-addressed editing) is uninvocable: 0 of 31 calls wrote anything, 14 on an API-shape trap** | v22 8-task probe, call-level | FINDINGS 32, `runs/v22` | **supported at call level**; the 0/8 resolve is explicitly *not* claimed |
+| **C26** | **Our gold files are mostly large — median 966 lines, 61% at 600+, longest 5,693 — so a concurrent entrant's "retrieval only pays above a context-saturation threshold" does not explain our null** | `total_lines` from every `read_file` observation, 88 of 129 tasks sizeable | `kaggle/audit_filesize.py` on `runs/v21` | **supported for the file-size distribution** |
+| **C27** | Resolve falls with gold-file size (14.7% below 600 lines vs 7.4% at or above; 23.5%→7.1% among tasks that reached the right file) | Same audit | `kaggle/audit_filesize.py` | **reported as a direction only** — 5 and 4 resolved tasks, inside the §4.1 noise floor, and conditional on the agent having read a gold file |
 
 **Note on C11's count.** The paper's earlier audit table reported 96 calls for v5/v6/v8/v9. Re-run
 from the committed traces this session, the correct figure is **118 calls**: 80 "no matches",
@@ -62,6 +64,8 @@ the paper now says so and reports the 22 separately. The zero-real-hits claim is
 | "`locate` hurts" (9.3% vs 19%) | Confounded: the agent skips localisation when the issue names a path, i.e. on easy tasks. |
 | "Naive distillation harms a small repair agent" | C16: both arms confounded by an unexecutable prompt step. |
 | "Line-addressed editing does not help" | C25: the skill could not be invoked, so its idea is untested. Third seam defeat, not a refutation. |
+| "Large files cause repair failure" | C27 is correlational, underpowered (5 and 4 resolved tasks) and conditional on the agent having read a gold file; large modules may simply hold harder bugs. |
+| "The context-saturation threshold is wrong" | C26 shows it does not explain *our* null on *our* repositories. Their result stands on their data; ours is one disconfirming setting, not a refutation. |
 | Any resolve-rate improvement | None measured. |
 
 ---
@@ -79,10 +83,10 @@ written section by section and never checked whole.
 | 3 Methods | Seven interventions, and how the training windows were cut | ok |
 | 4 Anchor | ~9% resolved, pooled over two runs that bracket it | ok |
 | 4.1 | Effects below ~11 points are invisible at n=32, and the resolved set is unstable even at n=129 | ok |
-| 4.2 | The bottleneck is repair, not search, and call-level metrics have the power task counts lack | ok |
+| 4.2 | The bottleneck is repair, not search, and call-level metrics have the power task counts lack | ok; now also carries the file-size test of a concurrent result (C26/C27) |
 | 4.3 | A null without a manipulation check is not a measurement | ok |
 | 4.4 | Six defects produced plausible wrong results; one is a new class; here is the protocol | **carries three claims** — accepted, because splitting it would duplicate the audit table, but it is 21% of the paper and the first thing to cut if more room is needed |
-| 4.5 | Both LoRA arms are withdrawn, not negative | ok |
+| ~~4.5~~ | **Section removed.** Both LoRA arms are withdrawn, so the section carried no claim; its content is now one entry in §6 | removed to pay for C26/C27 |
 | 5 Related work | Offline quality and offline *inputs* are both unvalidated until instrumented | ok |
 | 6 Limitations | No positive result; every arm's status stated | ok |
 | 7 Conclusion | Four defaults, and where the artifacts are | ok |
@@ -157,12 +161,16 @@ Two fixes the pass caught: a stale "five defects" after FINDINGS 32 made it six,
 
 Measured with `python -I paper/wordcount.py paper/PAPER.md`, never estimated.
 
-| | before this pass | after |
-|---|---|---|
-| prose | 3,014 | **2,995** |
-| table cells | 128 | 222 |
-| **prose + tables** | 3,142 | 3,217 |
-| limit | 3,000 | 3,000 |
+| | at handover | after the rewrite | after adding C26/C27 |
+|---|---|---|---|
+| prose | 3,014 | 2,995 | **2,990** |
+| table cells | 128 | 222 | 222 |
+| **prose + tables** | 3,142 | 3,217 | 3,212 |
+| limit | 3,000 | 3,000 | 3,000 |
+
+Adding the file-size test cost 237 words and was paid for by deleting §4.5 (which carried no
+claim, both its arms being withdrawn), trimming §4.4 — the section the reverse outline flagged
+as overweight — and compressing §5's citation clauses. No claim was lost to make room.
 
 **What the rule actually says.** The competition's Submission Details read, verbatim: "Scope:
 3,000 words maximum, reporting original, unpublished research." It does **not** say whether
