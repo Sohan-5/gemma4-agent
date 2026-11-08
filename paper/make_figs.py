@@ -28,7 +28,25 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(__file__).resolve().parent
+SRC = Path(__file__).resolve().parent          # where PAPER.md is read from
+
+
+def _writable(d):
+    try:
+        t = d / '.write_probe'
+        t.write_text('x', encoding='utf-8')
+        t.unlink()
+        return True
+    except Exception:
+        return False
+
+
+# On Kaggle the repository arrives as a read-only dataset under /kaggle/input, so figures
+# cannot be written beside the paper. Fall back to the writable working directory and say so,
+# rather than dying three cells into a public notebook.
+OUT = SRC if _writable(SRC) else Path('/kaggle/working')
+if OUT != SRC:
+    print(f'# {SRC} is read-only; writing figures to {OUT}')
 CANNED = 'session.merge_environment_settings verify'
 INK, ACCENT, WARN = '#4a6fa5', '#7a9bc9', '#8a4a2a'
 
@@ -190,7 +208,7 @@ def fig2_queries(groups, offline, dest):
 
 
 def main():
-    paper = (OUT / 'PAPER.md').read_text(encoding='utf-8')
+    paper = (SRC / 'PAPER.md').read_text(encoding='utf-8')
     v15 = ROOT / 'runs' / 'v15' / 'results_e4b_full_n129_r1.csv'
     v21 = ROOT / 'runs' / 'v21' / 'results_e4b_full_n129_r1.csv'
     traces = ROOT / 'runs' / 'v21' / 'traces'

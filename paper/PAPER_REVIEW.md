@@ -33,7 +33,7 @@ Last reconciled against `PAPER.md` on Nov 7 2026, after FINDINGS 29–32.
 | C13 | The cause is `/workspace` not existing in a skill subprocess | Checkout at `/tmp/<sandbox>/workspace`; 35 calls ranked the skill's own source | FINDINGS 25 | **supported** |
 | C14 | Literal escape sequences caused 14 of 15 edit-skill refusals | `repr()` of received arguments | FINDINGS 26, `runs/v19` | **supported** |
 | C15 | A kebab-case metadata failure killed 32/32 tasks with an empty error column | Harness `ValidationError`; CSV `error` empty | FINDINGS 24a | **supported** |
-| C16 | ~~Naive distillation left resolve unchanged but destroyed patch production~~ **Both LoRA arms are withdrawn as confounded** | Both evals ran with an unexecutable `/tmp` prompt step; I6 had `edit_file` 15/15 failures | FINDINGS 13, 18, 31 | **WITHDRAWN as a distillation result.** The paper reports the confound, not a negative finding |
+| C16 | ~~Naive distillation left resolve unchanged but destroyed patch production~~ **The first two LoRA evaluations are void; the adapter re-reads cleanly under the corrected prompt** | v11/v12 ran with an unexecutable `/tmp` step (`edit_file` 15/15 failures); v23 re-ran it under the fixed prompt | FINDINGS 13, 18, 31, 33, `runs/v23` | **partly restored.** The void verdict stands for v11/v12 only. §4.5 now reports v23 |
 | C17 | Budget overrun is a live hypothesis for the adapter's behaviour | 115s → 317s against a 300s cap | FINDINGS 13 | **downgraded to hypothesis** (C16's confound touches it) |
 | C18 | Density selection biases toward exploratory prose: 743 vs 105 chars | Prose-length measurement over selection rules | FINDINGS 15, 18, 31 | **supported** |
 | C19 | Offline localiser quality: file hit@1/3/10 40.3/60.5/78.3% | 129-task CPU benchmark | FINDINGS 1 | **supported** |
@@ -48,6 +48,9 @@ Last reconciled against `PAPER.md` on Nov 7 2026, after FINDINGS 29–32.
 | **C28** | **114 of 129 tasks already run pytest (88.4%, 144 invocations) and 72 saw a test fail, but only 10 of those 72 edited again** | v21 traces, call-level | FINDINGS 33, `kaggle/audit_testfeedback.py`, `audit_retry.py` | **supported as a count, verified independently in this session.** Scope limited: the run carried an instruction to ignore failures, so this describes our prompt's effect, not a model property |
 | **C29** | **It is behaviour, not budget: all 62 that stopped had ≥15 of 60 tool calls unspent, median 10 used** | Same | `kaggle/audit_retry.py` | **supported** |
 | **C30** | **In 19 of those 62 cases (30.6%) the model's stated reason for submitting on a red test cites our own prompt instruction** | Thinking immediately before `submit_patch` | `kaggle/audit_submit_reason.py` | **supported as self-report.** The paper says "stated reasons, not verified causes" — a keyword classifier over model thinking cannot establish causation |
+| **C31** | **The adapter's targeted behaviour moved: median assistant prose 1,200 chars/turn vs 637, seconds 187 vs 84, tool calls DOWN 5.8 vs 8.4** | v23 vs v21, paired on the same 8 tasks | FINDINGS 33, `kaggle/audit_verbosity.py` | **supported, verified independently in this session** |
+| **C32** | **Patch production separates completely: 0/8 against 8/8, McNemar exact p=0.0078** | Same pairing | `kaggle/audit_verbosity.py` | **supported.** n=8 cannot measure resolve and the paper says so; complete separation is significant on patch production alone |
+| **C33** | The v23 run used the corrected prompt, so it is not subject to the `/tmp` confound that voided v11/v12 | System prompt in the v23 traces: step 4 is reproduce-inline; the only `/tmp` mention is the warning that `write_file` rejects it | Checked directly in `runs/v23/traces` | **verified in this session before C31/C32 were used** |
 
 **Note on C11's count.** The paper's earlier audit table reported 96 calls for v5/v6/v8/v9. Re-run
 from the committed traces this session, the correct figure is **118 calls**: 80 "no matches",
@@ -93,7 +96,7 @@ written section by section and never checked whole.
 | 4.2 | The bottleneck is repair, not search, and call-level metrics have the power task counts lack | **now carries four claims** (gates, edit threshold, context saturation, test-ignoring) at 510 words. Accepted for now: the test-ignoring result is the paper’s best repair-gate evidence. It is the next section to split if room appears |
 | 4.3 | A null without a manipulation check is not a measurement | ok |
 | 4.4 | Six defects produced plausible wrong results; one is a new class; here is the protocol | **carries three claims** — accepted, because splitting it would duplicate the audit table, but it is 21% of the paper and the first thing to cut if more room is needed |
-| ~~4.5~~ | **Section removed.** Both LoRA arms are withdrawn, so the section carried no claim; its content is now one entry in §6 | removed to pay for C26/C27 |
+| 4.5 | **Restored.** The adapter re-read under the corrected prompt, with a manipulation check that fired | ok — the paper’s only *successful* manipulation check, which completes §4.3’s argument |
 | 5 Related work | Offline quality and offline *inputs* are both unvalidated until instrumented | ok |
 | 6 Limitations | No positive result; every arm's status stated | ok |
 | 7 Conclusion | Four defaults, and where the artifacts are | ok |
@@ -170,9 +173,9 @@ Measured with `python -I paper/wordcount.py paper/PAPER.md`, never estimated.
 
 | | at handover | after the rewrite | after C26 and C28-C30 |
 |---|---|---|---|
-| prose | 3,014 | 2,995 | **2,997** |
+| prose | 3,014 | 2,995 | **2,999** |
 | table cells | 128 | 222 | 222 |
-| **prose + tables** | 3,142 | 3,217 | 3,219 |
+| **prose + tables** | 3,142 | 3,217 | 3,221 |
 | limit | 3,000 | 3,000 | 3,000 |
 
 Two rounds of additions were paid for without losing a claim: the file-size test (237 words) by
@@ -180,7 +183,9 @@ deleting §4.5, which carried no claim since both its arms are withdrawn, and by
 the section the reverse outline flagged as overweight; then the test-feedback result (~190
 words) by cutting C27 to its distribution, compressing §5's citation clauses and dropping the
 compaction limitation, which only constrained the withdrawn LoRA arms. The test-feedback
-finding displaced weaker material, which is the trade a hard limit should force.
+finding displaced weaker material, which is the trade a hard limit should force. A third round added §4.5 (the adapter's manipulation check, ~145 words) against trims to §4.4's protocol paragraph, §6 and §3.
+
+**The paper is now AT the limit, 2,999 of 3,000, with one word of margin.** Any further addition must displace something. In priority order, the next cuts are: §4.4's audit-table second row and its surrounding clause (not reproducible anyway, −40), the §4.2 reasons table (−20, its numbers are in the adjacent prose), and then §4.2's context-saturation sentence (−25), which is the weakest content remaining now that §5 also states it.
 
 **What the rule actually says.** The competition's Submission Details read, verbatim: "Scope:
 3,000 words maximum, reporting original, unpublished research." It does **not** say whether
@@ -211,3 +216,28 @@ paragraph for a withdrawn arm, a results subsection's narrative, the introductio
    does not need a panel.
 3. **If an arm lands before Nov 11**, the two places to update are §4.4 (I1 under the corrected
    query distribution) and §6's status list. Nothing else depends on a pending run.
+
+
+---
+
+## 6. Publishing the reproduce notebook
+
+`paper/reproduce.ipynb` needs the repository as a Kaggle dataset, since `runs/` is not one. The
+minimal sufficient file set was verified by staging exactly these files in an empty directory
+and running every cell against it — **266 files, 20 MB, all assertions passing**:
+
+| path | files | why |
+|---|---|---|
+| `runs/v21/results_e4b_full_n129_r1.csv` | 1 | the anchor, the query split, the edit audit |
+| `runs/v21/traces/*.json` | 129 | every call-level number |
+| `runs/v15/results_e4b_full_n129_r1.csv` | 1 | the second n=129 run, for the pooled anchor and Figure 1 |
+| `runs/{v5,v6,v8,v9}/results/*/traces/*.json` | 128 | the zero-hit locate audit |
+| `kaggle/{audit_edits,audit_locate,split,queries}.py` | 4 | the audits the notebook runs |
+| `paper/{make_figs,wordcount}.py`, `paper/PAPER.md` | 3 | figures and the word count, and the text they assert against |
+
+`runs/v23` is **not** required by the notebook as it stands; add it, plus
+`kaggle/audit_verbosity.py`, only if §4.5's manipulation check should also be reproducible there.
+
+`make_figs.py` now detects a read-only source directory and writes figures to
+`/kaggle/working` instead, printing which it used, and the notebook displays whichever location
+holds them. Without that it died three cells in, because `/kaggle/input` cannot be written.
