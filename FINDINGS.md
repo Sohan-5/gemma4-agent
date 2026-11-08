@@ -1458,3 +1458,44 @@ both arms at n=129, ~8 quota-hours.** This is the comparison FINDINGS 25a showed
 actually made. It is first in the queue ahead of the `edit-lines` arm (~1.4 h), on the grounds
 that it converts the paper's largest hole into a result and the offline benchmark (60.5% file
 hit@3) predicts the arm should separate if anything will.
+
+## 28. The localiser works, and the probe found a second index bug (v20, Nov 7)
+
+4 tasks, ~0.2 quota-h, run before committing 8 h to the retrieval ablation. The point was the
+manipulation check: has the localiser ever actually localised?
+
+**It has, for the first time in this project.** Both calls that reached the script returned
+real repository definitions:
+
+```
+# searching /tmp/swegemma_sandbox_909f5c4b-b38_weolw_9v/workspace (found via cwd-walk)
+Top files:
+  src/requests/utils.py  (score 35.3)
+  ...
+Top definitions:
+  src/requests/utils.py:133-196  def requests.utils.super_len
+```
+
+`super_len` is the correct target for that task. Against 237 prior calls with zero real hits,
+the fix in FINDINGS 25 is confirmed in-harness, and the resolver reports `cwd-walk` rather
+than `sys.executable`, so skill scripts are not run under the sandbox's venv and the layered
+fallback is what is carrying this.
+
+**Two defects the probe caught before the 8-hour spend.**
+
+1. *The harness pollutes its own workspace.* While a skill runs, the harness materialises a
+   wrapper `.adk_exec_<hash>.py` into `/workspace`, and `locate` indexed it. In the rich task
+   it outranked every real file at score 45.0, burying `rich/console.py` at 4.7; in the
+   requests task it placed third at 17.1. `locate` skipped hidden *directories* but not hidden
+   *files*. Fixed and verified locally against a planted wrapper file.
+   These files do **not** reach the patch - `patched_files` is clean in all 4 tasks - so this
+   was a retrieval-quality bug, not a patch-corruption bug.
+2. *`skill_name` is still dropped.* 2 of 4 skill observations were
+   `Argument 'skill_name' is required.` The fix that worked for `edit-lines` (stating the call
+   shape with the exact error each mistake produces) is now in locate's SKILL.md too.
+
+Both fixes are in the build that Arm A is running, so the arm measures the localiser at its
+best rather than at its most polluted. Neither fix was available to any earlier run, which is
+one more reason v15 is not a clean control and the paired `no_skill` arm is being run.
+
+0 of 4 resolved, which at n=4 means nothing and is not reported as a result.

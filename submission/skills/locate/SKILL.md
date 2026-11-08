@@ -9,7 +9,19 @@ Finds where an issue lives in the repository in under a second. It ranks every n
 
 ## How to run
 
-Run the script `scripts/locate.py` with one argument: a query made from the issue.
+```
+run_skill_script(skill_name="locate", file_path="scripts/locate.py",
+                 positional_args=["Session.merge_environment_settings verify"])
+```
+
+**Both named arguments are required.** `skill_name` is always exactly `locate` and `file_path` is always exactly `scripts/locate.py`; the query is the **positional argument**, never `file_path`. Each mistake costs a whole call and was measured in v19–v20:
+
+| If you call it like this | you get |
+| --- | --- |
+| no `skill_name` | `Argument 'skill_name' is required.` |
+| `skill_name="scripts/locate.py"` | `Skill 'scripts/locate.py' not found.` |
+
+One argument: a query made from the issue.
 
 Good queries contain:
 - identifiers from the issue (function, class, parameter names), e.g. `Session.merge_environment_settings verify`

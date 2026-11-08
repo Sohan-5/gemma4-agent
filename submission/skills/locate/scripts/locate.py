@@ -71,7 +71,12 @@ def build_docs(root):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for fn in filenames:
-            if not fn.endswith(".py") or fn.startswith("test_") or fn.endswith("_test.py") or fn == "conftest.py":
+            # Hidden files are skipped as well as hidden directories: the harness materialises
+            # its own `.adk_exec_<hash>.py` wrapper into the workspace while a skill runs, and
+            # in the v20 probe one of those outranked every real file in the repository at
+            # score 45.0, burying `rich/console.py` beneath it (FINDINGS 28).
+            if (not fn.endswith(".py") or fn.startswith(".") or fn.startswith("test_")
+                    or fn.endswith("_test.py") or fn == "conftest.py"):
                 continue
             path = os.path.join(dirpath, fn)
             rel = os.path.relpath(path, root)
