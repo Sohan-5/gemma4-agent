@@ -45,9 +45,11 @@ Last reconciled against `PAPER.md` on Nov 7 2026, after FINDINGS 29–32.
 | **C25** | **I7 (line-addressed editing) is uninvocable: 0 of 31 calls wrote anything, 14 on an API-shape trap** | v22 8-task probe, call-level | FINDINGS 32, `runs/v22` | **supported at call level**; the 0/8 resolve is explicitly *not* claimed |
 | **C26** | **Our gold files are mostly large — median 966 lines, 61% at 600+, longest 5,693 — so a concurrent entrant's "retrieval only pays above a context-saturation threshold" does not explain our null** | `total_lines` from every `read_file` observation, 88 of 129 tasks sizeable | `kaggle/audit_filesize.py` on `runs/v21` | **supported for the file-size distribution** |
 | **C27** | Resolve falls with gold-file size | `kaggle/audit_filesize.py` | Same audit | **cut from the paper** — 5 and 4 resolved tasks, inside the noise floor, and conditional on having read a gold file; the size *distribution* (C26) is all that survives |
-| **C28** | **114 of 129 tasks already run pytest (88.4%, 144 invocations) and 72 saw a test fail, but only 10 of those 72 edited again** | v21 traces, call-level | FINDINGS 33, `kaggle/audit_testfeedback.py`, `audit_retry.py` | **supported as a count, verified independently in this session.** Scope limited: the run carried an instruction to ignore failures, so this describes our prompt's effect, not a model property |
-| **C29** | **It is behaviour, not budget: all 62 that stopped had ≥15 of 60 tool calls unspent, median 10 used** | Same | `kaggle/audit_retry.py` | **supported** |
-| **C30** | **In 19 of those 62 cases (30.6%) the model's stated reason for submitting on a red test cites our own prompt instruction** | Thinking immediately before `submit_patch` | `kaggle/audit_submit_reason.py` | **supported as self-report.** The paper says "stated reasons, not verified causes" — a keyword classifier over model thinking cannot establish causation |
+| **C28** | ~~114 of 129 run pytest and 72 saw a test fail, but only 10 of those 72 edited again~~ **40 saw a genuinely failing test; 32 of those submitted without editing again** | v21 traces, call-level, re-measured in this session | FINDINGS 34, `kaggle/audit_rpwp_testing.py` | **CORRECTED DOWNWARD.** The first count's red-test pattern matched the harness's own `"status": "error"` envelope, including 33 runs where pytest collected **zero tests**. The paper now states 40/32 and says what the first count did wrong |
+| **C29** | **It is behaviour, not budget: all 32 had 15+ of 60 tool calls unspent, median 10 used** | Same, re-measured over the corrected set | `kaggle/audit_rpwp_testing.py` | **supported** |
+| **C30** | **About a third of those 32 cite our own prompt as their reason for submitting on a red test** | Thinking immediately before `submit_patch` | `kaggle/audit_submit_reason.py` plus an independent reimplementation here | **supported as self-report only.** Two classifiers over different base sets both land near 31% (19/62 and 10/32), so the share is robust while the absolute count was not. A keyword classifier over model thinking cannot establish causation |
+| **C34** | **The band has two distinct mechanisms: of 62 right-place-wrong-patch tasks, 17 saw red and submitted, 21 ran a test that PASSED and still failed, 20 got no verification signal at all (14 collected nothing, 6 never tested), 4 retried** | v21 traces | `kaggle/audit_rpwp_testing.py` | **supported.** Only the first group is addressable by changing how feedback is handled |
+| **C35** | A test command that collects zero tests is not a verification signal, however the harness labels its exit | 14 of 62 band tasks, plus 33 of the original 72 | `kaggle/audit_rpwp_testing.py` | **supported, and it is why C28 moved** |
 | **C31** | **The adapter's targeted behaviour moved: median assistant prose 1,200 chars/turn vs 637, seconds 187 vs 84, tool calls DOWN 5.8 vs 8.4** | v23 vs v21, paired on the same 8 tasks | FINDINGS 33, `kaggle/audit_verbosity.py` | **supported, verified independently in this session** |
 | **C32** | **Patch production separates completely: 0/8 against 8/8, McNemar exact p=0.0078** | Same pairing | `kaggle/audit_verbosity.py` | **supported.** n=8 cannot measure resolve and the paper says so; complete separation is significant on patch production alone |
 | **C33** | The v23 run used the corrected prompt, so it is not subject to the `/tmp` confound that voided v11/v12 | System prompt in the v23 traces: step 4 is reproduce-inline; the only `/tmp` mention is the warning that `write_file` rejects it | Checked directly in `runs/v23/traces` | **verified in this session before C31/C32 were used** |
@@ -73,6 +75,8 @@ the paper now says so and reports the 22 separately. The zero-real-hits claim is
 | "Large files cause repair failure" | C27 was correlational, underpowered and conditional on having read a gold file; large modules may simply hold harder bugs. Cut rather than hedged. |
 | "Our prompt caused 30.6% of premature submissions" | C30 is the model's *stated* reason. Removing the instruction is a better-motivated change than the five inert prompt arms before it, but the causal claim needs the arm. |
 | "Adding a repair loop would raise the resolve rate" | 0 of the 10 spontaneous retries resolved. The loop is absent and cheap to add; that it works is untested. |
+| **"62 tasks submitted on a red test"** | The original 62 and 72 were inflated by vacuous and harness-level errors. The defensible figures are 32 and 40. |
+| "The retry fix addresses 62 tasks" | Its target inside the band is 17, and 3 tasks that submitted on red RESOLVED anyway — their chosen test was wrong, not their patch — so a mandatory retry loop has a measured downside. |
 | **"4B agents ignore test feedback"** | The run that produced C28 contained an instruction to ignore failures and to submit regardless. It measures our prompt, not the model. The paper says so explicitly; the corrected prompt is unmeasured in-harness, and the competition session is running it as an isolated arm. |
 | "Test feedback would gain us 26%→42%" | C28: we already have the channel in 88.4% of tasks. That gain is another entrant's, on their setup. |
 | "The context-saturation threshold is wrong" | C26 shows it does not explain *our* null on *our* repositories. Their result stands on their data; ours is one disconfirming setting, not a refutation. |
@@ -173,9 +177,9 @@ Measured with `python -I paper/wordcount.py paper/PAPER.md`, never estimated.
 
 | | at handover | after the rewrite | after C26 and C28-C30 |
 |---|---|---|---|
-| prose | 3,014 | 2,995 | **2,999** |
+| prose | 3,014 | 2,995 | **2,994** |
 | table cells | 128 | 222 | 222 |
-| **prose + tables** | 3,142 | 3,217 | 3,221 |
+| **prose + tables** | 3,142 | 3,217 | 3,216 |
 | limit | 3,000 | 3,000 | 3,000 |
 
 Two rounds of additions were paid for without losing a claim: the file-size test (237 words) by
@@ -241,3 +245,34 @@ and running every cell against it — **266 files, 20 MB, all assertions passing
 `make_figs.py` now detects a read-only source directory and writes figures to
 `/kaggle/working` instead, printing which it used, and the notebook displays whichever location
 holds them. Without that it died three cells in, because `/kaggle/input` cannot be written.
+
+
+---
+
+## 7. The red-test count, and why three sessions got it wrong
+
+Worth recording, because it is the paper's own thesis landing on the paper twice more.
+
+The claim began as "62 tasks submitted on a red test, and 62 is exactly the
+`right_place_wrong_patch` count". Two errors were stacked in it.
+
+**First, set identity inferred from equal counts.** The two 62s are different sets; the
+intersection is 32. Caught by a third session, verified with `kaggle/audit_redset_overlap.py`.
+
+**Second, and larger: the red-test detector was matching the wrong thing.** Its pattern was
+`FAILED|failed|error|Error|Traceback` over the whole observation, which matches the harness's
+own `"status": "error"` envelope. pytest exits non-zero when it collects nothing, so the harness
+wraps "collected 0 items" and "no tests ran" — and a 90-second timeout — as errors. **33 of the
+original 72 had no genuine test failure at all.** Corrected: 40 saw a failing test, 32 submitted
+without retrying.
+
+Both errors are the class §4.4 is about: an output read without checking its input. The first
+count was quoted in a commit message, relayed between three sessions and written into a draft of
+this paper before anyone looked at what the regex matched. The fix that would have caught it is
+the one the paper already recommends — group tool calls by outcome code, and read what the codes
+mean — and the specific lesson to carry is that **a harness's error envelope is not the
+component's result**, which is the same confusion as `/workspace` in FINDINGS 25.
+
+What survived: the share citing our instruction (~31%, from two independent classifiers over
+different base sets), the budget finding (all 32 had headroom), and the direction. What did not:
+the magnitudes, and the claim that the retry fix addresses 62 tasks.
