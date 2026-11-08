@@ -141,6 +141,29 @@ def rank(docs, query, k1=1.4, b=0.75):
     return scored
 
 
+# Queries that are not queries: text copied verbatim out of the documentation instead of
+# composed from the issue. In the n=129 Arm A run, 77 of 119 locate calls sent the example
+# string from SKILL.md, which made the skill return the same file for 44 of 48 fastapi tasks
+# at 29.5% hit@3 against 60.5% offline (FINDINGS 29). Refusing the canned query turns a
+# plausible wrong ranking into a loud, actionable error.
+CANNED = {
+    "session.merge_environment_settings verify",
+    "identifiers and error text from the issue",
+    "identifiers or an error message from the issue",
+    "keywords, identifiers or an error message from the issue",
+    "query",
+    "your query here",
+    "words from the issue",
+    "identifiers from the issue",
+}
+
+
+def is_canned(query):
+    q = query.strip().strip("<>[]\"'").lower()
+    q = re.sub(r"\s+", " ", q)
+    return q in CANNED
+
+
 def candidate_roots():
     """Every plausible repository root, best guess first.
 
@@ -230,6 +253,13 @@ def main():
     ap.add_argument("--top", type=int, default=12)
     a = ap.parse_args()
     query = " ".join(a.query)
+    print(f"# query: {query!r}")
+    if is_canned(query):
+        print("ERROR: that query is the example from the documentation, not this issue.")
+        print("Call locate again with identifiers copied from the issue you are solving:")
+        print("  the function or class names it mentions, the error message in quotes, or")
+        print("  the parameter names it names. Do not reuse the example text.")
+        return 2
     root, note = (a.root, "root given on the command line") if a.root else repo_root()
     if root is None:
         print(f"ERROR: cannot find the repository: {note}")

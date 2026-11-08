@@ -11,8 +11,13 @@ Finds where an issue lives in the repository in under a second. It ranks every n
 
 ```
 run_skill_script(skill_name="locate", file_path="scripts/locate.py",
-                 positional_args=["Session.merge_environment_settings verify"])
+                 positional_args=["<replace this with names and error text from THIS issue>"])
 ```
+
+**Write the query yourself from the issue in front of you.** The placeholder above is not a
+query; neither is any example text. The script checks for copied example text and refuses to
+search, costing you the call. Build the query from the issue: the function, class or parameter
+names it mentions, and its error message in quotes.
 
 **Both named arguments are required.** `skill_name` is always exactly `locate` and `file_path` is always exactly `scripts/locate.py`; the query is the **positional argument**, never `file_path`. Each mistake costs a whole call and was measured in v19–v20:
 
@@ -23,10 +28,14 @@ run_skill_script(skill_name="locate", file_path="scripts/locate.py",
 
 One argument: a query made from the issue.
 
-Good queries contain:
-- identifiers from the issue (function, class, parameter names), e.g. `Session.merge_environment_settings verify`
-- the error message, in quotes, e.g. `'Invalid header value'`
-- a few words describing the behavior, e.g. `redirect strips authorization header`
+A good query is 3-8 words taken from the issue text, mixing:
+- the identifiers it names (function, class or parameter names), written as they appear
+- its error message, in quotes
+- a few words for the behavior that is wrong
+
+So an issue reporting that a header is dropped across a redirect, naming `rebuild_auth`,
+becomes a query of that function name plus the words describing the loss - built from that
+issue's own words, which are different in every task.
 
 ## How to use the output
 

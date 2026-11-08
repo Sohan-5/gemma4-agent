@@ -1499,3 +1499,92 @@ best rather than at its most polluted. Neither fix was available to any earlier 
 one more reason v15 is not a clean control and the paired `no_skill` arm is being run.
 
 0 of 4 resolved, which at n=4 means nothing and is not reported as a result.
+
+## 29. The working localiser did not help, because the agent was asking it the documentation's question (v21, n=129)
+
+Arm A is the first run in which `locate` worked inside the harness. It did not improve anything,
+and the reason is a fifth seam failure of a new kind.
+
+**Run:** `runs/v21/`, E4B, condition `full`, no adapter, all 129 dev tasks, concurrency 2,
+3.5 h wall clock on a single L4. Traces and per-task logs committed (129 of each).
+
+**The localiser works now.** 119 `locate` invocations, 96 returning a real ranking, 95 of 129
+tasks with at least one real hit, against **0 real hits in 237 calls** across v5–v18
+(FINDINGS 25, 25a). Every successful call resolved its root via `cwd-walk`, not
+`sys.executable` — the layered fallback is what carries it, and my first guess was wrong.
+
+**It did not help.** Paired on the same 129 tasks against v15, which had the same config and a
+dead localiser:
+
+| metric | v21 (locate works) | v15 (locate dead) | v21-only | v15-only | McNemar exact |
+| --- | --- | --- | --- | --- | --- |
+| resolved | 10 | 14 | 3 | 7 | p = 0.344 |
+| touched a gold file | 71 | 82 | 11 | 22 | p = 0.080 |
+| produced a patch | 116 | 115 | 11 | 10 | p = 1.000 |
+
+The `wrong_place` band grew from 32 to 44. Nothing here is significant at 0.05, and the resolve
+difference sits inside the noise floor (FINDINGS 2), so **this is not evidence that locate
+hurts.** But it is clearly not the improvement the fix was supposed to buy.
+
+**Why: 77 of 119 calls sent the example query from the documentation.** The query the agent
+passed was `Session.merge_environment_settings verify` — the literal example string in
+`SKILL.md` and in step 1 of `prompts/system.md` — in 77 of 119 invocations, 65%. Only 31
+distinct queries appear across 119 calls, and the mean query is 2.4 words. The consequence is a
+degenerate ranking: `fastapi/routing.py` was returned as rank 1 for 44 of 48 fastapi tasks, and
+`rich/diagnose.py` for 23 of 37 rich tasks. The skill was answering the same irrelevant question
+over and over.
+
+**In-harness retrieval quality, measured against the gold files** (first `locate` call per task,
+95 tasks with a usable ranking):
+
+| | tasks | file hit@1 | file hit@3 | file hit@5 | touched gold | resolved |
+| --- | --- | --- | --- | --- | --- | --- |
+| query copied from the docs | 76 | 13.2% | 21.1% | 23.7% | 47.4% | 6.6% |
+| query written from the issue | 19 | 42.1% | 63.2% | 68.4% | 57.9% | 5.3% |
+| **pooled** | **95** | **18.9%** | **29.5%** | **32.6%** | — | — |
+| offline benchmark, raw problem statement, 129 tasks (FINDINGS 1) | 129 | 40.3% | 60.5% | — | — | — |
+
+hit@3, own words vs copied: two-proportion z = 3.60, **p = 0.0003**.
+
+Two things follow. First, the component was never the problem: when the agent writes its own
+query, in-harness hit@3 is 63.2%, which reproduces the 60.5% the offline benchmark measured on
+all 129 tasks. The offline number was achievable; it was simply never requested. Second, the
+19-vs-76 split is **observational, not randomised** — the agent may have written its own query
+precisely on issues that handed it good identifiers, so 63.2% is confounded upward. The offline
+benchmark is the independent corroboration that keeps this from resting on the split alone.
+
+**The failure class.** The four seam failures in FINDINGS 25–28 were all defects in the boundary
+between a component and its harness. This one is different: every path resolved, every call
+succeeded, and the skill ranked exactly what it was asked to rank. The defect is that the
+**offline benchmark fed the component an input the deployed system never produces.** A benchmark
+is a claim about an input distribution as much as about a mechanism, and `locate`'s 60.5% was
+measured on the raw problem statement while the deployed agent sends 2.4 words. Call it a
+benchmark-input mismatch. Its detection protocol is one line: log the arguments your component
+actually received in production and compare their distribution to the benchmark's inputs.
+
+**It was caused by the fix for the previous defect.** The concrete example call was added to
+`SKILL.md` to stop the `INVALID_ARGUMENTS` failures (FINDINGS 28), and it worked on its own
+terms — but a worked example is a strong prior for a 4B model, and it copied the example
+verbatim rather than treating it as a template. `git log -S` puts that example string in the
+very first commit, so **every run carried it**; it was inert for as long as `locate` was broken
+and became the binding defect the moment `locate` started working. Fixing one seam failure
+unmasked the next. The v20 probe already contained the evidence — 2 of its 4 calls used the
+canned query — and I read the skill's output without reading its input.
+
+**Also still open:** 22 of 119 calls (18%) omitted `skill_name` and failed with
+`Argument 'skill_name' is required.` The error table added to `SKILL.md` in FINDINGS 28 reduced
+this but did not fix it. One call passed a repository path as `file_path` and got
+`SCRIPT_NOT_FOUND`. 29 of 129 tasks never called `locate` at all.
+
+**Retrieval is not the dominant gate anyway.** 62 of 129 tasks ended in `right_place_wrong_patch`
+and resolve did not move with hit@3 (6.6% vs 5.3%). Better localisation is necessary and plainly
+not sufficient: the repair gate, and the 45% edit failure rate behind it (FINDINGS 22), is where
+the mass is.
+
+**The fix, applied and verified locally.** `locate` now echoes `# query: <...>` on every call so
+the input is always in the trace, and refuses a query that matches the documentation's example
+text, printing an instruction to re-query from the issue instead of returning a plausible wrong
+ranking. `SKILL.md` and `prompts/system.md` now carry the call shape with a placeholder
+(`"<names and error text from this issue>"`) instead of a copyable query, and say that example
+text is refused. Verified on this machine: the canned query exits 2 with the instruction, a real
+query searches normally. Not yet measured in-harness.
