@@ -1938,3 +1938,74 @@ rules - so the gap reads as a constraint we respected rather than one we hid.
 outward-facing, it exposes method and measured results to competitors on the same leaderboard
 before the Dec 2 deadline, and the redistribution question above is exactly why it needed
 checking first. The artifact is prepared and sitting in the repository either way.
+
+## 36. Four sessions, four answers, one cause: the harness moves a command's output between fields
+
+"How many tasks saw a failing test" was answered 72, then 40, then 52, then 13 before anyone
+wrote the definition down. All four came from the same 129 committed traces. The cause is a
+seam failure in the *analysis* layer, the eighth instance of the class and the first on our side
+of the harness rather than the agent's.
+
+**The defect.** A `run_command` result is shaped differently depending on the exit code:
+
+| exit | keys returned | where pytest's output is |
+| --- | --- | --- |
+| zero | `stdout`, `stderr`, `exit_code`, `status` | `stdout` |
+| non-zero | `status`, `error_type`, `error_message`, `details` | **`error_message`**, and there is no `stdout` key at all |
+
+76 of v21's 144 test runs take the second shape - which is unsurprising, since a run that
+reports failures exits non-zero, so **the failing tests are exactly the ones whose output moves**.
+
+Every wrong answer follows from this. Matching `FAILED|failed|error|Error|Traceback` against the
+whole observation JSON catches the moved output but also matches the envelope's own
+`"status": "error"`, and pytest exits non-zero when it collects nothing, so "collected 0 items",
+"no tests ran" and a 90-second timeout all arrive labelled as errors: that is the 72. Reading
+`stdout` only avoids the envelope but silently drops all 76 moved runs, leaving 81 of 144 runs
+unclassifiable: that is the 13. Neither implementation was obviously broken from its output; both
+produced a complete, plausible table.
+
+**Canonical definitions now live in `kaggle/audit_verification.py`** and nothing else should be
+used. A test run is a `run_command` mentioning pytest or unittest; it is classified from the
+command's own text - `stdout` plus `stderr` when present, otherwise `error_message`, and never
+from `status` or `error_type`; a task's outcome is its **last non-vacuous run**, because that is
+the signal the agent held when it chose to submit; `vacuous` (collected nothing, ran nothing,
+timed out) and `unknown` are their own classes and are printed rather than folded away, and the
+classes reconcile visibly to 129.
+
+| task verification outcome | tasks |
+| --- | --- |
+| last real test was **red** | 41 |
+| last real test was green | 32 |
+| ran tests, **every run vacuous - no signal at all** | 28 |
+| unclassifiable | 13 |
+| never ran a test | 15 |
+| total | 129 |
+
+Of the 41 red tasks: **30 submitted without editing again**, 11 edited again, 3 resolved anyway
+despite red, and **1 of the 11 retries resolved**. This agrees with the paper session's
+independent corrected figures (40 red, 32 no-retry, 8 retried) to within a few tasks; the
+residual gap is the 13 unclassifiable tasks and boundary choices, and that is now the honest
+error bar on this metric rather than a disagreement.
+
+**Consequences for the prompt arm.**
+
+1. The step 6/7 retry change targets **about 30 tasks**, not 62 and not 72. My earlier figure
+   was inflated twice over - once by conflating two equal-sized sets (FINDINGS 34 correction) and
+   once by this field-shape defect.
+2. **28 tasks ran tests and got no signal at all**, a group almost as large as the retry target.
+   A "route red back to step 5" rule does nothing for them, because their tests never go red -
+   they sail through as a pass. A `collected 0 items` guard, which is one prompt line telling the
+   agent that collecting nothing is a failed verification rather than a success, plausibly buys
+   more than the retry loop and costs the same.
+3. **The manipulation check for any future arm is whether the agent's chosen test collects
+   anything.** Without it a null on the retry fix is uninterpretable, for exactly the reason
+   FINDINGS 23 gives: 28 of 129 tasks cannot respond to an instruction about failing tests.
+4. Retrying is not purely futile after all - 1 of 11 resolved - but 3 tasks resolved *while*
+   submitting on red, so a mandatory loop has something to break as well as to gain.
+
+**The carry-forward lesson.** Our own detection protocol would have caught this on day one:
+group calls by outcome code, then read what the codes mean. Nobody did, through four
+implementations and into a paper draft, because each implementation's output looked reasonable.
+A harness envelope is not the component's result - the same confusion as `/workspace` in
+FINDINGS 25, and the strongest evidence yet that the seam-failure class generalises beyond the
+agent to the tools we use to measure it.
