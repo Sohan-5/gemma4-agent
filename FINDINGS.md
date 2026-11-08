@@ -1588,3 +1588,63 @@ ranking. `SKILL.md` and `prompts/system.md` now carry the call shape with a plac
 (`"<names and error text from this issue>"`) instead of a copyable query, and say that example
 text is refused. Verified on this machine: the canned query exits 2 with the instruction, a real
 query searches normally. Not yet measured in-harness.
+
+## 30. The repair gate, measured from committed traces: a third of edit failures are non-uniqueness, and the size gradient does not replicate (v21, 409 calls)
+
+Reproduce with `python -I kaggle/audit_edits.py runs/v21/traces`. This is the first time these
+call-level numbers come from a committed trace set rather than a scratch directory, which was
+the artifact gap the paper's section 4.2 rested on.
+
+**409 `edit_file` calls: 202 ok, 192 error, 15 carrying no status.** Failure rate over the 394
+calls with a status is **48.7%**, an independent replication of the 45% measured on v15's 395
+calls (FINDINGS 22). Two runs, two trace sets, the same answer: roughly half of this agent's
+edits do not apply.
+
+| failure reason | calls | share of failures |
+| --- | --- | --- |
+| `old_string not found` | 121 | 63.0% |
+| `old_string not unique` ("occurs N times") | 68 | 35.4% |
+| flexible match hit several locations | 2 | 1.0% |
+| old and new string identical | 1 | 0.5% |
+
+**Non-uniqueness is a third of the failures, and that is new.** On v15 the breakdown was 150 of
+177 on `old_string not found`, with uniqueness a minor mode; here it is 35.4%. Both modes are
+removed by construction if an edit is addressed by line number instead of by matching a string,
+which is the whole premise of the `edit-lines` skill. So 98.4% of the observed failure mass is
+in principle addressable by the intervention — which is an argument for running that arm, not
+evidence that it works. `edit-lines` has never produced a measured end-to-end result: v18 was
+void on the `/workspace` defect and v19 had 14 of 15 edits refused on escape sequences.
+
+**The size gradient does not replicate, and the paper overstates it.**
+
+| `old_string` size | calls | failed | rate | v15 (FINDINGS 22) |
+| --- | --- | --- | --- | --- |
+| 1 line | 140 | 64 | 45.7% | 32% |
+| 2-3 lines | 96 | 41 | 42.7% | — |
+| 4-8 lines | 105 | 46 | 43.8% | — |
+| 9+ lines | 68 | 41 | 60.3% | 67% |
+
+v15 showed a monotonic 32% to 67% climb across bands. Here the first three bands are flat
+within 3 points and only the 9+ band is elevated. The honest reading is a **threshold at long
+edits, not a gradient**: short edits are not safer than medium ones. Claim C8 in
+`paper/PAPER_REVIEW.md` ("edit failure scales with edit size, 32% to 67%") is therefore too
+strong and must be rewritten as "edits of 9 or more lines fail more often; below that the rate
+is flat", with both runs' tables shown. The prompt instruction built on the old reading — keep
+`old_string` to one line where possible — has no support in this run.
+
+**It is still not a read-before-edit problem.** All 192 failed edits were on a file the agent
+had already read in that same task, replicating FINDINGS 22's 394-of-395. The model is reading
+the file and still cannot reproduce a string from it.
+
+**The harness has its own unescape fallback.** Of the 202 successful edits, 177 matched exactly,
+**19 matched only after the harness unescaped the model's string**, 3 by regex and 3 by flexible
+whitespace. So literal escape sequences in tool arguments (FINDINGS 26) are frequent enough for
+the harness to carry a repair path for them, and 9.4% of successful edits depend on it. That
+corroborates the escape defect from an independent direction.
+
+**Spread across tasks:** 128 of 129 tasks attempted at least one edit, and in 9 of them every
+edit failed. The remaining damage is partial: tasks land a patch but not the right one, which is
+why 62 of 129 end in `right_place_wrong_patch` while 116 produce a patch.
+
+**Caveat on the 15 statusless calls.** They are counted out of the rate rather than guessed at.
+They are 3.7% of calls, so they cannot move the 48.7% by more than about two points either way.
