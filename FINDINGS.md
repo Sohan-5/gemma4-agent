@@ -1818,3 +1818,50 @@ on `'gemma4-train' not in q`, which ranks `gemma4-train` and `gemma4-train-rand`
 the first is a substring of the second, and alphabetical order would then have silently
 evaluated the old adapter while the run name said otherwise - another clean, plausible, wrong
 results table of exactly the kind FINDINGS 25-29 are about.
+
+## 34. The agent has the test signal and discards it, because our prompt told it to (v21, verified independently)
+
+Reproduce with `python -I kaggle/audit_testfeedback.py runs/v21/traces`. Found by the paper
+session and re-measured here before being accepted.
+
+| | tasks | share |
+| --- | --- | --- |
+| ran `pytest` or `unittest` at least once | 114 | 88.4% |
+| **saw a failing test** | **72** | **55.8%** |
+| **edited again after seeing one** | **10** | **7.8%** |
+
+So 62 tasks watched their own fix fail and submitted anyway - and 62 is exactly the
+`right_place_wrong_patch` count in the same run. The agent is not blind to verification; it
+acquires the signal in 88% of tasks and then discards it.
+
+**The cause is our own step 6**, which ended: "Ignore failures your change did not cause." That
+clause cannot be evaluated by a 4B model - deciding whether a failure is caused by your edit is
+the hard part of the task - so it reads as permission to submit on red. Step 7 reinforced it
+with "Always submit, even if unsure." Together they instructed the agent to stop at the first
+patch regardless of whether it works.
+
+This is the same shape as FINDINGS 29: a prompt written to prevent one failure (wasting budget
+chasing unrelated test failures) caused a larger one. It is the seventh defect in this class and
+the third where the fix for an earlier problem created the next.
+
+**The prompt is changed** - step 6 now requires reading the assertion and returning to step 5 up
+to twice, and narrows "unrelated" to collection and import errors naming untouched modules;
+step 7 submits once the test passes, two repairs are spent, or only unrelated failures remain.
+
+**Three honesty constraints on this result.**
+
+1. **It entered the build untested.** The change was committed by the paper session, which owns
+   `paper/` and not `submission/`, while a retrain was in flight. I kept it rather than
+   reverting, because the evidence is strong and the old clause is plainly wrong, but the next
+   129-task arm therefore carries **two** unmeasured changes - this prompt fix and the locate
+   query guard of FINDINGS 29. A positive result from that arm cannot be attributed to either
+   without a follow-up ablation. That is the same confound that cost us the Arm A comparison
+   this morning, and it is recorded here rather than discovered later.
+2. **The 55.8% / 7.8% split measures our prompt, not the model.** It was collected under an
+   instruction that actively told the agent to ignore failures, so it supports "our own
+   instruction discarded the verification signal in 62 tasks" and not "4B agents ignore test
+   feedback". The latter needs the fixed prompt measured in-harness.
+3. **Retrying is not free.** Mean tool calls in v21 was 12.5 against a 45-call cap and mean 109s
+   against a 300s cap, so there is headroom for two more edit attempts - but 48.7% of edit calls
+   fail (FINDINGS 30), so two retries may buy two more failures rather than a fix. The arm
+   measures whether the headroom converts; it is not a foregone gain.
