@@ -2057,3 +2057,49 @@ agent - the band denominator here, the output-field confusion in FINDINGS 36, an
 error in FINDINGS 34. Every one produced a plausible table, and two of them became prompt rules.
 The seam-failure class applies to analysis scripts at least as strongly as to agents, and an
 analysis script has no test suite at all.
+
+## 38. The collected-nothing guard: 28 tasks that no red-test rule can reach
+
+FINDINGS 36 split the 129 tasks by what their own testing told them. The group that matters for
+the next arm is not the red one:
+
+| group | tasks | can a red-test rule help it? |
+| --- | --- | --- |
+| last real test red, submitted without retrying | 30 | yes - this is the retry rule's target |
+| **ran tests, every run vacuous: no signal at all** | **28** | **no - the test never goes red** |
+| last real test green but task failed | 32 | no - wrong test chosen |
+| never ran a test | 15 | no |
+
+The 28 are the sharp case. They ran a test command, the harness returned a non-zero exit, and
+the output said `no tests ran`, `collected 0 items`, or a collection or import error - so pytest
+never executed a single test of their patch. A rule that routes a failing test back to the edit
+step cannot touch them, because their verification never fails; it comes back empty and reads as
+success. They are 22% of the benchmark and almost as large as the retry rule's 30-task target.
+
+**Fix applied to step 6, one sentence:** a test that ran nothing is not a pass; `no tests ran`,
+`collected 0 items` or a collection error means verification did not happen and the path given
+to pytest has no tests in it, so find the real test file with `ls tests/` or
+`grep -rln "<identifier>" tests/` and run that.
+
+Why this is a better bet than the retry loop, on the evidence available:
+
+- It addresses 28 tasks with one prompt line and no loop, against 30 for the retry rule.
+- **It cannot break anything.** The retry rule endangers the 3 tasks that resolved *while*
+  submitting on red - submitting on red was correct there, because the chosen test was wrong and
+  the patch was not. Telling the agent that an empty test run is not a pass has no such downside.
+- The retry rule's own evidence is weak in both directions: 1 of 11 spontaneous retries resolved.
+- Both are prompt lines addressing **disjoint** task sets, so there is no reason to choose
+  between them. Both are in the build.
+
+That makes **four** unmeasured changes in the next arm - the locate query guard (29), the step
+6/7 retry rule (34), the edit-size rule (37) and this. The arm tests a configuration against
+v21's 10/129, and if it gains, nothing can be credited individually without ablation. Recorded
+as a deliberate trade under a competition-first priority, with the ablation order being the
+locate guard first (weakest direct evidence), then the retry rule (known downside), keeping the
+edit-size and collected-nothing rules, which rest on 394 calls and 28 tasks respectively.
+
+**The manipulation check for the arm, fixed in advance:** whether the agent's chosen test
+collects anything. `kaggle/audit_verification.py` already reports the all-vacuous class, so the
+check is to confirm that class shrinks from 28. If it does not, any null on the retry rule is
+uninterpretable, because 28 of 129 tasks cannot respond to an instruction about failing tests at
+all. This is the FINDINGS 23 discipline applied before the run rather than after it.
