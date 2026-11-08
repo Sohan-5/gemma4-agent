@@ -55,19 +55,23 @@ from pathlib import Path
 def find_root():
     here = Path.cwd().resolve()
     for base in [here, *here.parents]:
-        if (base / 'runs' / 'v21' / 'traces').is_dir():
+        if (base / 'runs' / 'v21' / 'calls.csv').is_file():
             return base, 'walked up from cwd'
     for p in sorted(glob.glob('/kaggle/input/*')):
-        if (Path(p) / 'runs' / 'v21' / 'traces').is_dir():
+        if (Path(p) / 'runs' / 'v21' / 'calls.csv').is_file():
             return Path(p), 'kaggle input dataset'
-    raise SystemExit('cannot find a directory containing runs/v21/traces')
+    raise SystemExit('cannot find a directory containing runs/v21/calls.csv')
 
 ROOT, how = find_root()
 print(f'root: {ROOT}  (found via {how})')
 V21 = ROOT / 'runs' / 'v21'
 V15 = ROOT / 'runs' / 'v15'
-print('v21 traces:', len(list((V21 / 'traces').glob('*.json'))))
-print('v15 traces:', len(list((V15 / 'traces').glob('*.json'))), '(expected 0 - CSV only)')
+TRACES = (V21 / 'traces').is_dir()
+print('v21 per-call table:', (V21 / 'calls.csv').is_file())
+print('v21 raw traces present:', TRACES)
+if not TRACES:
+    print('  -> raw traces are not redistributable (they embed verbatim task text), so the')
+    print('     call-level tables below are reproduced from calls.csv instead.')
 """)
 
 md("""
@@ -120,8 +124,15 @@ and the two dominant reasons are both string-matching problems.
 
 code("""
 os.chdir(ROOT)
-print(subprocess.run([sys.executable, '-I', 'kaggle/audit_edits.py', 'runs/v21/traces'],
+# calls.csv is the published path and checks itself against the paper; traces, when present,
+# are the independent cross-check that the export did not lose anything.
+print(subprocess.run([sys.executable, '-I', 'kaggle/audit_from_calls.py',
+                      'runs/v21/calls.csv', 'runs/v21/results_e4b_full_n129_r1.csv'],
                      capture_output=True, text=True).stdout)
+if TRACES:
+    print('--- cross-check straight from the raw traces ---')
+    print(subprocess.run([sys.executable, '-I', 'kaggle/audit_edits.py', 'runs/v21/traces'],
+                         capture_output=True, text=True).stdout)
 """)
 
 md("""
@@ -132,11 +143,18 @@ nothing: the agent sent the example query out of our own `SKILL.md` in 77 of 119
 """)
 
 code("""
-print(subprocess.run([sys.executable, '-I', 'kaggle/split.py',
-                      'runs/v21/traces', 'runs/v21/results_e4b_full_n129_r1.csv'],
-                     capture_output=True, text=True).stdout)
-print(subprocess.run([sys.executable, '-I', 'kaggle/queries.py', 'runs/v21/traces'],
-                     capture_output=True, text=True).stdout[:1400])
+# The split is printed by the cell above, from calls.csv. With traces available, show the
+# queries themselves - the input nobody read, which is what section 4.4 is about.
+if TRACES:
+    print(subprocess.run([sys.executable, '-I', 'kaggle/queries.py', 'runs/v21/traces'],
+                         capture_output=True, text=True).stdout[:1200])
+else:
+    import csv as _csv
+    rows = [r for r in _csv.DictReader(open(V21 / 'calls.csv', encoding='utf-8'))
+            if r['tool'] == 'run_skill_script']
+    n = sum(1 for r in rows if r['locate_query_canned'] == 'True')
+    print(f'{n} of {len(rows)} locate calls sent the example query from our own SKILL.md.')
+    print('The query strings themselves are not published: they are agent text quoting the task.')
 """)
 
 md("""
@@ -149,8 +167,13 @@ otherwise.
 """)
 
 code("""
+if not TRACES:
+    print('Skipped: this audit needs the raw traces of the 2x2 runs, which are not')
+    print('redistributable (they embed verbatim task text). Reproduce it from a checkout')
+    print('that has them; the zero-hit result is quoted in section 4.4 of the paper.')
+
 total = collections.Counter()
-for d in ['v5', 'v6', 'v8', 'v9']:
+for d in (['v5', 'v6', 'v8', 'v9'] if TRACES else []):
     hits = sorted(glob.glob(str(ROOT / 'runs' / d / 'results' / '*' / 'traces')))
     if not hits:
         print(f'{d}: no traces'); continue
@@ -166,8 +189,9 @@ print('\\npooled over v5/v6/v8/v9:', dict(total))
 print('calls that reached the script:', total['no_matches'] + total['self_index'])
 print('calls that failed before the script ran:', total['invalid_call'])
 print('real hits:', total.get('real_hit', 0))
-assert total.get('real_hit', 0) == 0, 'the zero-hit claim does not hold'
-print('OK: zero real hits, as the paper claims')
+if total:
+    assert total.get('real_hit', 0) == 0, 'the zero-hit claim does not hold'
+    print('OK: zero real hits, as the paper claims')
 """)
 
 md("""

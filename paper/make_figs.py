@@ -169,6 +169,36 @@ def query_split(trace_dir, rows):
     return groups
 
 
+def query_split_from_calls(calls_path, rows):
+    """Same split as query_split, from the per-call table instead of the raw traces.
+
+    The traces embed verbatim task text and are not redistributable, so the published
+    dataset carries `calls.csv`. Both paths must give the same answer; when traces are
+    present, main() computes both and compares.
+    """
+    meta = {r['id']: r for r in rows}
+    groups = {'canned': [0, 0, 0, 0], 'own': [0, 0, 0, 0]}
+    first = {}
+    with open(calls_path, encoding='utf-8') as f:
+        for r in csv.DictReader(f):
+            if r['tool'] != 'run_skill_script':
+                continue
+            if str(r.get('locate_returned_ranking')).strip().lower() != 'true':
+                continue
+            first.setdefault(r['task'], r)
+    for task, r in first.items():
+        gold = set(plist(meta.get(task, {}).get('gold_files')))
+        if not gold:
+            continue
+        files = [x for x in (r.get('locate_top_files') or '').split('|') if x]
+        d = groups['canned' if str(r.get('locate_query_canned')).strip().lower() == 'true' else 'own']
+        d[0] += 1
+        d[1] += bool(files) and files[0] in gold
+        d[2] += bool(gold & set(files[:3]))
+        d[3] += bool(gold & set(files[:5]))
+    return groups
+
+
 def fig2_queries(groups, offline, dest):
     labels = ['hit@1', 'hit@3', 'hit@5']
     canned = [100.0 * groups['canned'][i] / groups['canned'][0] for i in (1, 2, 3)]
@@ -215,8 +245,9 @@ def main():
     for p in (v15, v21):
         if not p.is_file():
             sys.exit('missing %s' % p)
-    if not traces.is_dir():
-        sys.exit('missing %s' % traces)
+    calls = ROOT / 'runs' / 'v21' / 'calls.csv'
+    if not traces.is_dir() and not calls.is_file():
+        sys.exit('need either %s or %s' % (traces, calls))
 
     r15, r21 = load(v15), load(v21)
     counts = fig1_funnel(
@@ -229,7 +260,16 @@ def main():
     if counts['Run A (v15)'] != expect15 or counts['Run B (v21)'] != expect21:
         sys.exit('funnel disagrees with the findings log: %r' % counts)
 
-    groups = query_split(traces, r21)
+    # Prefer the raw traces when present; otherwise use the published per-call table.
+    if traces.is_dir():
+        groups = query_split(traces, r21)
+        if calls.is_file():
+            alt = query_split_from_calls(calls, r21)
+            if alt != groups:
+                sys.exit('calls.csv and the traces disagree: %r vs %r' % (alt, groups))
+    else:
+        groups = query_split_from_calls(calls, r21)
+        print('# figure 2 built from calls.csv (raw traces not redistributable)')
     offline = {'hit@1': 40.3, 'hit@3': 60.5}
     canned, own = fig2_queries(groups, offline, OUT / 'fig2_query_source.png')
 

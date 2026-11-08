@@ -226,26 +226,41 @@ paragraph for a withdrawn arm, a results subsection's narrative, the introductio
 
 ## 6. Publishing the reproduce notebook
 
-`paper/reproduce.ipynb` needs the repository as a Kaggle dataset, since `runs/` is not one. The
-minimal sufficient file set was verified by staging exactly these files in an empty directory
-and running every cell against it — **266 files, 20 MB, all assertions passing**:
+**The raw traces cannot be published.** `runs/v21/traces` embeds **644,514 characters (629 KB)
+of verbatim task problem statements**, a mean of 4,996 per task, taken from the competition's
+`tasks.jsonl` - which `.gitignore` line 2 already refuses to redistribute. Shipping the traces
+as a Kaggle dataset would redistribute the same text by another route. Measured, not assumed:
+129 `task_prompt` blocks, counted directly.
+
+**What goes in the dataset instead** - verified by staging exactly these files in an empty
+directory and running every notebook cell against them:
 
 | path | files | why |
 |---|---|---|
-| `runs/v21/results_e4b_full_n129_r1.csv` | 1 | the anchor, the query split, the edit audit |
-| `runs/v21/traces/*.json` | 129 | every call-level number |
+| `runs/v21/calls.csv` | 1 | one row per tool call; every call-level table in the paper |
+| `runs/v21/results_e4b_full_n129_r1.csv` | 1 | the anchor, bands, gold files |
 | `runs/v15/results_e4b_full_n129_r1.csv` | 1 | the second n=129 run, for the pooled anchor and Figure 1 |
-| `runs/{v5,v6,v8,v9}/results/*/traces/*.json` | 128 | the zero-hit locate audit |
-| `kaggle/{audit_edits,audit_locate,split,queries}.py` | 4 | the audits the notebook runs |
-| `paper/{make_figs,wordcount}.py`, `paper/PAPER.md` | 3 | figures and the word count, and the text they assert against |
+| `kaggle/audit_from_calls.py` | 1 | reproduces 4.2 and 4.4 and asserts against the paper |
+| `paper/{make_figs,wordcount}.py`, `paper/PAPER.md` | 3 | both figures, the word count, the text they assert against |
 
-`runs/v23` is **not** required by the notebook as it stands; add it, plus
-`kaggle/audit_verbosity.py`, only if §4.5's manipulation check should also be reproducible there.
+**8 files, 404 KB** including the generated figures, against 266 files and 20 MB for the
+trace-based version. `calls.csv` carries no problem statement, no file contents and no model
+prose; its longest field is 180 characters of open-source repository paths.
 
-`make_figs.py` now detects a read-only source directory and writes figures to
-`/kaggle/working` instead, printing which it used, and the notebook displays whichever location
-holds them. Without that it died three cells in, because `/kaggle/input` cannot be written.
+**Both paths were cross-checked.** `make_figs.py` now computes Figure 2 from the traces when
+they are present *and* from `calls.csv`, and exits non-zero if the two disagree. They agree.
+`audit_from_calls.py` prints each computed value beside the paper's and exits non-zero on any
+mismatch; all pass. One cell degrades honestly rather than failing: the 2x2 zero-hit audit needs
+those runs' traces, so without them it prints why and points at section 4.4.
 
+**The limitation the paper now states in plain words** (section 7, Artifacts): a reader can
+recompute every table, but cannot derive a *new* claim from the raw transcripts, because the
+transcripts are not published. That is weaker than full artifact release, and the reason is a
+data rule we chose to respect rather than a gap we concealed.
+
+Nothing has been published. Uploading is outward-facing and the user's decision; both sessions
+agreed neither of us should do it unasked. If the answer is no, `reproduce.ipynb` still runs
+from a checkout, which the Artifacts section should then say.
 
 ---
 
