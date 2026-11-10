@@ -238,7 +238,11 @@ def fig2_queries(groups, offline, dest):
 
 
 def main():
-    paper = (SRC / 'PAPER.md').read_text(encoding='utf-8')
+    # Assert against every candidate writeup, so an alternative draft cannot drift silently.
+    papers = {f.name: f.read_text(encoding='utf-8')
+              for f in (SRC / 'PAPER.md', SRC / 'PAPER_HUMAN.md') if f.is_file()}
+    if not papers:
+        sys.exit('no PAPER*.md to check the figures against')
     v15 = ROOT / 'runs' / 'v15' / 'results_e4b_full_n129_r1.csv'
     v21 = ROOT / 'runs' / 'v21' / 'results_e4b_full_n129_r1.csv'
     traces = ROOT / 'runs' / 'v21' / 'traces'
@@ -276,16 +280,17 @@ def main():
     # The paper must quote these, to the decimal, or figures and text have drifted.
     must = ['%.1f%%' % canned[1], '%.1f%%' % own[1],
             str(groups['canned'][0]), str(groups['own'][0])]
-    missing = [m for m in must if m not in paper]
-    if missing:
-        sys.exit('PAPER.md does not quote these figure numbers: ' + ', '.join(missing))
+    for name, text in papers.items():
+        missing = [m for m in must if m not in text]
+        if missing:
+            sys.exit(name + ' does not quote these figure numbers: ' + ', '.join(missing))
 
     print('wrote fig1_funnel.png and fig2_query_source.png')
     for k, c in counts.items():
         print('  %s: %s' % (k, ', '.join('%s %s' % (a, b) for a, b in c.items())))
     print('  query split: canned n=%d hit@3 %.1f%%, own n=%d hit@3 %.1f%%'
           % (groups['canned'][0], canned[1], groups['own'][0], own[1]))
-    print('  PAPER.md agrees with both figures')
+    print('  agrees with both figures: ' + ', '.join(sorted(papers)))
 
 
 if __name__ == '__main__':
