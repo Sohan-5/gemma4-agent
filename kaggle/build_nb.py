@@ -19,11 +19,23 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
 CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
-N_TASKS    = 129        # 4 for a smoke test, 32 for a real experiment, 129 for everything
+N_TASKS    = 8          # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = True       # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
-ADAPTER_KERNEL = 'gemma4-train-rand'   # which training kernel's output to take the adapter
+ADAPTER_KERNEL = 'gemma4-train'        # the MOUNT DIRECTORY name under /kaggle/input, which
+                         # is the kernel's ORIGINAL slug and does not change when Kaggle renames
+                         # the kernel. Pushing the retrain renamed gemma4-train to
+                         # gemma4-train-rand, but its output still mounts at
+                         # /kaggle/input/gemma4-train, so the directory name no longer says which
+                         # adapter is in it. Hence ADAPTER_SHA256 below: identity by content.
+ADAPTER_SHA256 = 'b81116a35e567bb2'    # first 16 hex of sha256(adapter_model.safetensors).
+                         # b81116a35e567bb2 = random_v12, uniform-at-random within action class,
+                         # 8.12M tokens, 2.9% supervised. ff274747e820d199 = density_v11, the
+                         # densest-within-class adapter measured in FINDINGS 33 (0/8 patches).
+                         # Both are rank 16 and both mount under the same directory name, so a
+                         # name or rank check cannot tell them apart and a hash must.
+                         # which training kernel's output to take the adapter
                          # from, by exact name. 'gemma4-train' is the v11 density-selected
                          # adapter (FINDINGS 12); 'gemma4-train-rand' is the random-within-
                          # action-class retrain (FINDINGS 31). Both stay attached so either
@@ -178,10 +190,20 @@ _cands = sorted(glob.glob('/kaggle/input/**/adapters/main_lora/adapter_config.js
 if USE_ADAPTER:
     _want = [q for q in _cands
              if ('/input/' + ADAPTER_KERNEL + '/') in q.replace(os.sep, '/')]
+    _want = [q for q in _want if 'sample_submission' not in q]
     assert len(_want) == 1, (
         'expected exactly one adapter from kernel ' + repr(ADAPTER_KERNEL)
         + '; attached candidates: ' + repr(_cands))
     _cands = _want
+    # Verify WHICH adapter this is by content. The mount directory keeps a renamed kernel's
+    # original slug, so the path cannot identify it, and both adapters we have are rank 16.
+    import hashlib as _hl
+    _sha = _hl.sha256(open(os.path.join(os.path.dirname(_want[0]),
+                                        'adapter_model.safetensors'), 'rb').read()).hexdigest()
+    assert _sha.startswith(ADAPTER_SHA256), (
+        'mounted adapter is not the one this run names: sha256 starts ' + _sha[:16]
+        + ', expected ' + ADAPTER_SHA256 + ' (see adapters/README.md for which is which)')
+    print('adapter identity verified by sha256:', _sha[:16])
 ADAPTER_SRC = os.path.dirname(_cands[0]) if _cands else '(none attached)'
 ADAPTER_DST = '/kaggle/working/submission/adapters/main_lora'
 shutil.rmtree('/kaggle/working/submission/adapters', ignore_errors=True)

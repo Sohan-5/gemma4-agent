@@ -2103,3 +2103,59 @@ collects anything. `kaggle/audit_verification.py` already reports the all-vacuou
 check is to confirm that class shrinks from 28. If it does not, any null on the retry rule is
 uninterpretable, because 28 of 129 tasks cannot respond to an instruction about failing tests at
 all. This is the FINDINGS 23 discipline applied before the run rather than after it.
+
+## 39. A kernel's identity, its name, and its mount path are three different things
+
+Two days of GPU scheduling were spent learning that Kaggle's kernel identity model is not what
+the API surface suggests. Both lessons cost a run.
+
+**1. A pulled metadata file carries the kernel's identity, not its `id` field.** To preserve the
+v11 adapter while retraining, I pulled `gemma4-train`'s metadata, changed `id` to
+`sohanw23/gemma4-train-rand`, and pushed - expecting a second, separate kernel. Kaggle treated it
+as the next **version of the same kernel and renamed it**. The push said "Kernel version **12**
+successfully pushed" rather than version 1, which was the tell and which I read past, and
+`sohanw23/gemma4-train` now returns 404. The v11 adapter's only surviving copy was an incidental
+download taken earlier in the session for an unrelated check; the repository copy had been
+deleted in deference to `.gitignore`'s `*.safetensors` rule. **To create a genuinely new kernel,
+write its metadata from scratch.** Never use a kernel's output as storage for anything
+irreplaceable: both adapters are now force-added under `adapters/`, with `adapters/README.md`
+recording why they override the ignore rule.
+
+**2. The mount directory keeps the original slug, so the path cannot identify the adapter.** The
+renamed kernel's output still mounts at `/kaggle/input/gemma4-train/`, not
+`/kaggle/input/gemma4-train-rand/`. So after the rename, that directory contains the **retrained**
+adapter while its name says the opposite, and `kernel_sources` must name `gemma4-train-rand`
+while `ADAPTER_KERNEL` must name `gemma4-train`. Both adapters are rank 16 with identical file
+lists, so neither the path nor the rank nor the file names distinguish them.
+
+**The exact-name assert added in FINDINGS 33 earned itself here.** It fired and stopped the run:
+
+```
+AssertionError: expected exactly one adapter from kernel 'gemma4-train-rand'; attached
+candidates: ['/kaggle/input/competitions/.../sample_submission/adapters/main_lora/...',
+             '/kaggle/input/gemma4-train/adapters/main_lora/adapter_config.json']
+```
+
+Cost: one errored kernel, a few minutes. Without it the glob would have taken the first
+alphabetical candidate - the competition's own **sample_submission** adapter - and produced a
+complete, plausible, meaningless LoRA result. That is the ninth avoided instance of the class and
+the first where a guard we built specifically for it did the work.
+
+**Identity is now by content.** `ADAPTER_SHA256` holds the first 16 hex of the adapter weights'
+sha256 and the notebook refuses to run unless the mounted file matches:
+
+| adapter | sha256 prefix | selection |
+| --- | --- | --- |
+| `density_v11` | `ff274747e820d199` | densest within action class, 7.23M tokens, 11.8% supervised |
+| `random_v12` | `b81116a35e567bb2` | uniform at random within class, 8.12M tokens, 2.9% supervised |
+
+A name can be reassigned, a path can lie, a rank is shared; a hash of the weights is the only
+thing that answers "which adapter is this". Also added: `sample_submission` is excluded
+explicitly, since the competition data ships its own `adapters/main_lora` that the recursive glob
+finds.
+
+**Measured cost of the retrain, against the estimate.** 8.12M tokens at 381 tok/s = 355.3 min =
+**5.92 h**, against the 5.0 h the corrected table projected for 900 windows. The 18% overrun is
+caused by the change itself: random-within-class windows are not the dense ones, so 900 of them
+carry 8.12M tokens rather than 7.04M. An estimate built on the old selection could not have been
+right, and the token count is the thing to project from, not the window count.
