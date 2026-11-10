@@ -113,7 +113,10 @@ def main():
 
     vals = sorted(n for n, _ in sizes.values())
     if vals:
-        mid = vals[len(vals) // 2]
+        # statistics.median, not vals[n//2]: for an even sample the latter is the upper of the
+        # two middle values, which reported 966 where the median is 925.
+        import statistics as _st
+        mid = _st.median(vals)
         print(f'\nmedian gold-file length: {mid} lines')
         print(f'share under 600 lines: {100.0*sum(1 for v in vals if v < 600)/len(vals):.1f}%')
         print(f'share over 1200 lines: {100.0*sum(1 for v in vals if v >= 1200)/len(vals):.1f}%')
