@@ -91,3 +91,76 @@ that the detector reproduces known results.
 **Committed to reporting whatever comes back**, including a poor hit rate. A detector that
 cannot predict where its own defect class appears is a weaker contribution than one that can,
 and saying so is the point of pre-registering.
+
+---
+
+# Results, scored against the table above
+
+Run in commit order after the predictions: detector `aaf7363`, predictions `d4b998d`, these
+results third. Command: `python -I kaggle/seam_audit.py --all`.
+
+| run | predicted to fire | actually fired | cells right |
+|---|---|---|---|
+| v3 | S1 S3 S5 | S2 S6 | 2/7 |
+| v5 | S1 S2 S3 S5 S6 | S2 S3 S5 S6 | 6/7 |
+| v6 | S1 S2 S3 S5 S6 | S1 S2 S3 S5 S6 S7 | 6/7 |
+| v7 | S2 S6 | S2 S6 S7 | 6/7 |
+| v8 | S1 S2 S3 S5 S6 | S1 S2 S3 S5 S6 | **7/7** |
+| v9 | S1 S2 S3 S5 S6 | S1 S2 S3 S5 S6 | **7/7** |
+| v20 | S3 S4 S5 | S3 S4 S5 | **7/7** |
+| v21 | S2 S3 S5 S6 | S1 S2 S3 S5 S6 S7 | 5/7 |
+| v22 | S2 S3 S6 | S2 S3 S6 | **7/7** |
+| v23 | none | S2 S6 S7 | 4/7 |
+| v24 | S7 | S7 | **7/7** |
+
+**64 of 77 cells (83%). Of the 30 cells marked novel, 23 (77%).**
+
+## The three things that matter more than the rate
+
+**1. The S5 prediction held, and it means the defect was live and invisible for four runs.**
+The canned documentation query fired in **v5, v6, v8 and v9** — 14 to 16 tasks in each — exactly
+as predicted. Nobody had ever read those runs' queries, because the localiser was broken anyway
+and returning nothing. So the query defect of FINDINGS 29 was not introduced late: it was shipped
+from the first commit, sent on most calls in four consecutive 32-task runs, and masked by a
+second defect sitting in front of it. One defect hid another for weeks.
+
+**2. The detector shipped with a signature that could never fire, and only the pre-registration
+caught it.** S3 was predicted in eight runs and fired in **zero**. The cause is the defect the
+detector exists to find: a tool-level rejection is returned as `error` plus `error_code`, with no
+`stdout` and no `error_message`, so the reader — which looked at three field names — was blind to
+a fourth. Fixed, S3 fires in seven runs, matching what was independently known (v5: 2 calls,
+v6: 3, v8: 8, v9: 9, v21: 22). **Without the prediction, zero hits would have read as "no
+metadata defects in those runs": a complete, plausible, wrong answer from a tool built to prevent
+exactly that.** Four field names for one concept is now the clearest statement of the class we
+have.
+
+**3. S7 pre-dates every adapter, which corrects FINDINGS 40.** Prose-emitted tool calls fire in
+v6, v7 and v21 — all with **no adapter at all**. FINDINGS 40 attributed the mangled
+`<|tool_call>` delimiters to something learned at training time; v7 predates any training, so the
+behaviour is in the base model and the adapter only made it total. Honest magnitude: at n=129 it
+is **4 model turns across 4 of 129 tasks**, so it is a real but minor loss channel, not a major
+one. The correction to the attribution is the finding, not the size.
+
+## Where the predictions were wrong, and what that says
+
+**v3 scored 0 of 4 novel cells.** I expected the first smoke test to look like the other pre-fix
+runs; it looks like nothing else. Four tasks is too few for the signatures that need volume, and
+my reasoning about it was simply wrong rather than nearly right.
+
+**v23 scored 1 of 4.** I assumed an adapter that barely acted could not trip anything, and S2,
+S6 and S7 all fired. "It did too little to fail" was lazy, and the trace disagreed.
+
+**S1 did not fire in v3 or v5** though the `/workspace` defect was certainly present in both. The
+signature detects self-indexing and an explicitly reported root, and in those runs the skill more
+often returned a bare "no matches" with nothing to key on. So S1 under-detects: absence of the
+signature is not absence of the defect, and the audit output should be read as a floor.
+
+## What this does and does not establish
+
+It establishes that the class is **detectable in runs nobody examined**, and **predictable in
+advance** at 77% on the novel cells — which is the answer to the obvious objection that six
+defects in our own code is a catalogue rather than a general claim.
+
+It does not establish that the signatures are complete or that absence means safety. S1
+under-detects by construction, S3 was dead until a prediction exposed it, and all 11 runs come
+from one harness and one model.

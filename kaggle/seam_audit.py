@@ -88,7 +88,13 @@ def text_of(content):
     """Everything the harness might have put the output in, in one string."""
     if not isinstance(content, dict):
         return str(content)
+    # Four field names for one thing. A zero exit fills `stdout`; a non-zero one fills
+    # `error_message` with no `stdout` key; and a tool-level rejection fills `error` plus
+    # `error_code` with neither. Reading any subset silently drops whole classes of outcome -
+    # this reader missed `error` entirely at first, which made S3 a signature that could never
+    # fire, and the pre-registered prediction is the only reason that was noticed.
     parts = [content.get('stdout'), content.get('stderr'), content.get('error_message'),
+             content.get('error'), content.get('error_code'),
              content.get('raw'), content.get('_text')]
     return '\n'.join(str(p) for p in parts if p)
 
