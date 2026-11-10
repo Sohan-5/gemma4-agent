@@ -218,6 +218,22 @@ for name in ['fig1_funnel.png', 'fig2_query_source.png']:
 """)
 
 md("""
+## 7. Does the paper agree with its own data?
+
+`verify_claims.py` re-derives every number in the paper from these files, prints each beside
+the figure the paper quotes, and exits non-zero if any disagree. It also names the claims it
+**cannot** re-derive, and why — a list is more use to a reader than silence. It caught one
+error: a median computed as `vals[n//2]`, which for an even sample is the upper middle value,
+so a gold-file length reported as 966 lines was really 925.
+""")
+
+code("""
+r = subprocess.run([sys.executable, '-I', 'paper/verify_claims.py'], capture_output=True, text=True)
+print(r.stdout[-3000:] or r.stderr)
+print('exit code', r.returncode, '(0 means every re-derivable claim agrees)')
+""")
+
+md("""
 ## 6. Word count
 
 The competition's rule reads, verbatim: "Scope: 3,000 words maximum, reporting original,

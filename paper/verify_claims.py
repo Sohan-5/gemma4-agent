@@ -147,7 +147,17 @@ for task, r in first.items():
 check('hit@3, query copied from our docs %', 100 * groups['c'][1] / groups['c'][0], 21.1)
 check('hit@3, query written from the issue %', 100 * groups['o'][1] / groups['o'][0], 63.2)
 
-print('\nVERIFICATION BEHAVIOUR AND THE ADAPTERS  (traces)')
+# Two groups of checks read the raw traces, which embed verbatim task text and so are not
+# part of the published dataset. Degrade honestly rather than failing: name them as gaps.
+TRACES = os.path.isdir('runs/v21/traces')
+if not TRACES:
+    gap('median prose per turn (278 and 1,200), phase-header recitation, median gold-file length',
+        'these read the raw traces, which are not redistributable; they re-derive from a '
+        'checkout that has them.')
+check_t = check if TRACES else (lambda *a, **k: None)
+
+print('\nVERIFICATION BEHAVIOUR AND THE ADAPTERS'
+      + ('  (traces)' if TRACES else '  - skipped, traces not in this dataset'))
 
 
 def prose_median(pat):
@@ -159,12 +169,12 @@ def prose_median(pat):
     return statistics.median(v) if v else 0
 
 
-check('median prose/turn, random_v12 adapter', prose_median('runs/v24/traces/*.json'), 278, 1)
-check('median prose/turn, density_v11 adapter', prose_median('runs/v23/traces/*.json'), 1200, 1)
+check_t('median prose/turn, random_v12 adapter', prose_median('runs/v24/traces/*.json'), 278, 1)
+check_t('median prose/turn, density_v11 adapter', prose_median('runs/v23/traces/*.json'), 1200, 1)
 ph = sum(len(re.findall(r'##\s*Phase', str(s.get('message') or '')))
          for f in glob.glob('runs/v24/traces/*.json')
          for s in json.load(open(f, encoding='utf-8')).get('steps', []))
-check('phase headers recited by the adapter', ph, 40, 0)
+check_t('phase headers recited by the adapter', ph, 40, 0)
 
 gold_lines = []
 for f in glob.glob('runs/v21/traces/*.json'):
@@ -184,7 +194,8 @@ for f in glob.glob('runs/v21/traces/*.json'):
             seen[c['filepath']] = c['total_lines']
     if seen:
         gold_lines.append(max(seen.values()))
-check('median gold-file length, lines', statistics.median(gold_lines), 925, 1)
+check_t('median gold-file length, lines',
+        statistics.median(gold_lines) if gold_lines else 0, 925, 1)
 
 # ---- what cannot be re-derived, and why -------------------------------------------------
 gap('I4 manipulation check (edit failure 47->49%, >3 lines 52->56%, 86 calls, median 4 lines)',
