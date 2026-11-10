@@ -2159,3 +2159,70 @@ finds.
 caused by the change itself: random-within-class windows are not the dense ones, so 900 of them
 carry 8.12M tokens rather than 7.04M. An estimate built on the old selection could not have been
 right, and the token count is the thing to project from, not the window count.
+
+## 40. The sampling fix worked exactly as predicted, and the adapter is still unusable for two unrelated reasons (v24)
+
+`runs/v24/`, the `random_v12` adapter (identity verified by sha256 `b81116a35e567bb2`), `full`
+condition, 8 tasks, 0.3 h. The pre-registered prediction in FINDINGS 33 is **confirmed on its own
+terms and the arm still fails.**
+
+**The manipulation check, paired on the same 8 tasks:**
+
+| | `random_v12` | `density_v11` (v23) | no adapter (v21) |
+| --- | --- | --- | --- |
+| median assistant prose, chars/turn | **278** | 1,200 | 637 |
+| mean prose, chars/turn | 749 | 2,486 | 1,203 |
+| mean seconds/task | 20.8 | 187.0 | 84.2 |
+| **mean tool calls/task** | **0.1** | 5.8 | 8.4 |
+| produced a patch | 0/8 | 0/8 | 8/8 |
+
+Prose fell 1,200 to 278, a 4.3x drop, below even the no-adapter baseline. **Verbosity was the
+density bias**, and uniform-within-class sampling removed it. The prediction was right, and it
+was recorded before the run. That is the first time in this project the manipulation check was
+fixed in advance and then confirmed.
+
+**It bought nothing, because of a second defect: 1 tool call across 8 tasks.** 56 agent turns, 24
+continuation nudges, 20.8 seconds per task. The adapter is not over-narrating any more; it is not
+acting at all. The traces show why - it emits tool calls as prose in a corrupted syntax:
+
+```
+<|tool_call>call:read_file{filepath:<|"|>/workspace/README.md<|"|>}<tool_call|>
+```
+
+The **arguments are correct**: `{filepath:<|"|>...<|"|>}` is genuinely Gemma 4's own argument
+syntax, bare keys and dedicated string-delimiter tokens, as `convert_trajectories.py` documents.
+The **delimiters are mangled** - `<|tool_call>` is missing a pipe and `<tool_call|>` is missing
+the other - so vLLM's `gemma4` parser does not recognise them and the harness sees plain text.
+Checked the training data: `train.jsonl` carries tool calls as structured `tool_calls` objects,
+not as literal text, so the corruption is not copied from the data. It is a near-miss spelling
+learned at training time, which is the signature of chat-template special tokens being tokenized
+as ordinary text rather than as their token ids. CLAUDE.md warned about exactly this - "use the
+exact Gemma 4 chat template and tool-call format that vLLM's `gemma4` parser expects" - and the
+warning was not verified against a decoded sample before 11 GPU-hours were spent.
+
+**And a third defect underneath both: the adapter follows the training data's procedure, not our
+prompt.** `## Phase` appears in **267 of the first 300 training records (89%)** - the source
+trajectories' own structure - and the adapter recites it: "## Phase 1. READING", "## Phase 2.
+RUNNING: Setting up the Environment", and in two tasks it jumps straight to "## Phase 7.
+VERIFICATION: Testing the Fix" having made no edit. Our system prompt is a seven-step recipe with
+different names. So distillation on this corpus **overwrites the prompt** rather than supporting
+it, and that would remain true after the tokenizer bug is fixed.
+
+**Lever 2's score so far: 11.08 GPU-hours, three distinct blocking defects, zero patches.**
+
+| attempt | selection | hours | failure |
+| --- | --- | --- | --- |
+| v11 | densest within class | 5.16 | over-narrates, budget overrun, 0/8 patches |
+| v12 | uniform within class | 5.92 | emits unparseable tool calls, 0.1 calls/task |
+
+Each attempt fixed the previous failure and exposed the next, which is the same pattern as
+FINDINGS 29 on the skill side. A third attempt needs the template fix **and** the phase prose
+stripped or rewritten, then 5.9 h to retrain and 0.3-3.5 h to evaluate: roughly 7-10 h of the
+17.9 h left this week, for a lever that has failed twice.
+
+**Two things a third attempt must do before spending a single GPU hour, both free on CPU.**
+First, decode one rendered training example back through the tokenizer and assert the tool-call
+delimiters round-trip to the same token ids vLLM emits - the check that would have caught this in
+minutes. Second, measure how much of the supervised text is source-dataset procedure rather than
+task content; at 89% `## Phase` the corpus is teaching a different agent loop than the one we
+ship.
