@@ -2226,3 +2226,27 @@ delimiters round-trip to the same token ids vLLM emits - the check that would ha
 minutes. Second, measure how much of the supervised text is source-dataset procedure rather than
 task content; at 89% `## Phase` the corpus is teaching a different agent loop than the one we
 ship.
+
+### 40a. Lever 2 parked, with the two free checks a third attempt must pass first
+
+User decision (Nov 10): spend the remaining week on the configuration arm, revisit the adapter
+next quota week. The quota resets before the Dec 2 deadline, so nothing is lost by waiting, and
+the two defects are now identified precisely enough that a third attempt is cheap to prepare.
+
+**Before any GPU hour is spent on attempt three, both of these run on CPU for free:**
+
+1. **Round-trip the tool-call delimiters.** Render one training example through the chat
+   template, tokenize it, and assert the tool-call delimiter token ids equal the ones vLLM's
+   `gemma4` parser emits and accepts. The v12 adapter learned `<|tool_call>` and `<tool_call|>`
+   instead of the real delimiters, which cost 5.92 h to discover from behaviour. A decoded
+   sample would have shown it in minutes. This check is the gate, not an optimisation.
+2. **Measure how much supervised text is source-dataset procedure.** `## Phase` is in 267 of the
+   first 300 records. Decide whether to strip that scaffolding, rewrite it into our own seven
+   step vocabulary, or filter the corpus - and record the measurement either way, because an
+   adapter that recites someone else's agent loop will not follow our prompt however well its
+   tool calls parse.
+
+A third attempt that skips either check is not worth starting: both failures so far were
+invisible in the training metrics and visible only in behaviour, and the loss curve was healthy
+in both runs (0.76 and 0.78 final). **Final loss is not evidence that an adapter works**, which
+is the clearest single lesson from 11.08 GPU-hours.
