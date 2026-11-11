@@ -67,13 +67,22 @@ import os, sys, glob, json, csv, ast, math, re, subprocess, collections
 from pathlib import Path
 
 def find_root():
+    # The marker file, not a fixed path. A Kaggle dataset mounts under a directory named from
+    # its slug, and a dataset built from zipped subdirectories can land one level deeper, so
+    # search instead of hard-coding either. Hard-coding a root is the defect in section 3.4.
+    MARKER = Path('runs') / 'v21' / 'calls.csv'
     here = Path.cwd().resolve()
     for base in [here, *here.parents]:
-        if (base / 'runs' / 'v21' / 'calls.csv').is_file():
+        if (base / MARKER).is_file():
             return base, 'walked up from cwd'
-    for p in sorted(glob.glob('/kaggle/input/*')):
-        if (Path(p) / 'runs' / 'v21' / 'calls.csv').is_file():
-            return Path(p), 'kaggle input dataset'
+    for depth in ('*', '*/*', '*/*/*'):
+        for cand in sorted(glob.glob(f'/kaggle/input/{depth}')):
+            if (Path(cand) / MARKER).is_file():
+                return Path(cand), f'kaggle input dataset ({depth})'
+    seen = sorted(glob.glob('/kaggle/input/*/**', recursive=True))[:40]
+    print('could not find', MARKER, '- what is actually mounted:')
+    for s in seen:
+        print('   ', s)
     raise SystemExit('cannot find a directory containing runs/v21/calls.csv')
 
 ROOT, how = find_root()

@@ -16,11 +16,22 @@ repository is what reduces traces to the per-call form published here. The per-c
 re-checked before publication: task ids, tool names, repository file paths and booleans only,
 no agent prose and no queries.
 
-`notebook/` is the public notebook, 18 cells, CPU-only and offline. Verified by executing every
-cell against exactly this file set, with no traces present: **52 claims re-derived, 0
-disagreements, 5 named as not re-derivable** (the trace-dependent ones, which degrade to a
-stated gap rather than a silent skip). It rebuilds both figures and asserts they agree with
-`PAPER_HUMAN.md`.
+`notebook/` is the public notebook, 18 cells, CPU-only and offline. **Verified by running it on
+Kaggle** (kernel version 3, status COMPLETE): 52 claims re-derived, 0 disagreements, 5 named as
+not re-derivable - the trace-dependent ones, which degrade to a stated gap rather than a silent
+skip. It rebuilds both figures and asserts they agree with `PAPER_HUMAN.md`.
+
+Two defects were found only by deploying it, both of them seam failures of the kind the paper
+is about:
+
+1. Version 1 ran clean locally and died on Kaggle. The builder wrote nbformat source lines
+   with no trailing newline; my local executor joined cell lines with a newline, while Jupyter
+   concatenates them, so every cell arrived as a single line. The local harness fed the
+   notebook an input the deployed one never produces - section 3.4, exactly.
+2. Version 2 could not find its own data. The dataset does not mount at
+   `/kaggle/input/<slug>` but at `/kaggle/input/datasets/<owner>/<slug>`, three levels deeper
+   than the glob assumed. The resolver now searches for the marker file instead of trusting a
+   path, which is the same repair as the locate skill's.
 
 Section 2 of the notebook is the one worth reading: it hashes the system prompt of the two
 baseline runs to prove they were the same configuration *before* reporting any noise figure,
