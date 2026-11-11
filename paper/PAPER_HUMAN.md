@@ -53,7 +53,7 @@ Run the same fixed-pipeline configuration twice, on the same tasks:
 
 The totals look stable. Underneath, the two runs disagree on **3 of 32** tasks for `resolved`, **11 of 32** for file contact and **17 of 32** for which bucket a task lands in — more than half the failure-category assignments move between two runs of the same thing. At a ~10% resolve rate the binomial standard error on 32 tasks is 5.3 points, so nothing smaller than about 11 points is detectable.
 
-Quadrupling the sample does not fix the part that matters. Our two 129-task runs resolve 14 and 10 tasks, but only **7 resolve in both**. They are not an exact repeat — one had a working localiser — so this mixes noise with that change and should be read as an estimate; even so, which tasks pass is close to half luck at n=129, and per-task error analysis on one run is not a stable object. Four variants scoring 3/32 was never evidence about scaffolding, only about the width of our error bars.
+Quadrupling the sample does not fix the part that matters. Our two 129-task runs resolve 14 and 10 tasks, but only **7 resolve in both**. They are not an exact repeat — one had a working localiser — so this mixes noise with that change and is an estimate; even so, which tasks pass is near half luck at n=129, and per-task error analysis on one run is not stable. Four variants scoring 3/32 was never evidence about scaffolding, only about the width of our error bars.
 
 ### 3.2 Where the tasks actually die
 
@@ -144,7 +144,7 @@ Our contribution is twofold: offline component quality says nothing about in-har
 
 ## 6. Future work
 
-**Isolating what we bundled.** The arm above changed four things, so only the retrieval chain is attributable; the locate guard and the collected-nothing guard each need running alone.
+**Isolating what we bundled.** That arm changed four things, so only the retrieval chain is attributable; each guard needs running alone.
 
 **One prescription is already refuted.** We derived "2–8 lines" from the U-shape and measured it: single-line calls fell 125 → 45 and non-uniqueness failures 68 → 26, the predicted mechanism, but edit failure went **48.7% → 51.9%** as not-found rose 121 → 196. One mode traded for the other at no gain.
 
