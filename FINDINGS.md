@@ -2353,3 +2353,58 @@ reads the query from a positional argument today - but not another documentation
 inferring it from a decomposition, and it means **remaining competition effort belongs on the
 repair side**. Retrieval is now demonstrably not the constraint: 90 of 129 tasks reach a gold
 file and 78 of them still produce the wrong patch.
+
+## 42. The n=129 noise floor, and the retraction of yesterday's significant result
+
+`runs/v26/`, an exact repeat of the v21 configuration: 129 tasks, prompt verified **byte-identical
+to `acf01aa`** (canned example present, none of the four later changes). This is the measurement
+the project has needed since FINDINGS 2 estimated noise from n=32.
+
+| | v21 | v26 | v25 |
+| --- | --- | --- | --- |
+| configuration | baseline | **baseline, repeat** | four changes |
+| canned `locate` queries | 64.7% | 64.7% | 0.0% |
+| in-harness file hit@3 | 29.5% | 31.2% | 70.0% |
+| resolved | 10 | 10 | 13 |
+| touched a gold file | **71** | **82** | 90 |
+| produced a patch | 116 | 120 | 120 |
+
+**Two runs of the identical configuration differ by 11 tasks on gold-file contact, 71 against 82,
+McNemar exact p = 0.043.** A *significant* difference between two runs of the same config. That is
+the noise floor, and it is larger than anything assumed here.
+
+**So FINDINGS 41's headline is withdrawn.** The four-change arm's gold-file result was p = 0.001
+against v21 — but v21 is the low run of two. Against the fresh baseline:
+
+| v25 vs v26 | | McNemar exact |
+| --- | --- | --- |
+| touched a gold file | 90 vs 82 | **p = 0.169** |
+| resolved | 13 vs 10 | p = 0.453 |
+| produced a patch | 120 vs 120 | p = 1.000 |
+
+**Nothing is significant.** The baseline moves 11 tasks by itself and the intervention is 8 above
+the higher baseline run. I reported p = 0.001 as the project's first significant improvement; that
+was an artifact of comparing against one low run, and the claim is retracted. This is the paper's
+own thesis applied to the paper's own best result, and it is the second improvement claim withdrawn
+in two days.
+
+**What survives, and survives strongly, is the mechanism.** The canned-query rate is 64.7% in
+*both* baseline runs and 0.0% with the guard; in-harness file hit@3 is 29.5% and 31.2% in the two
+baselines against 70.0% with it. A replicated baseline and a 2.2x effect, over 100+ tasks and
+116-188 calls. So the defensible claim is: **the guard fixes the localiser, replicated — and
+raising retrieval from ~30% to 70% produced no detectable outcome gain.** That is a stronger
+statement of the repair gate than FINDINGS 41 made, because it is now an intervention that moved
+retrieval decisively and moved nothing else.
+
+**Different metrics have very different noise, which is itself the finding.** Resolved is 10 in
+both baseline runs with only 2 discordant tasks, so resolve is remarkably stable run to run, while
+gold-file contact swings 11. Any future claim must state which metric's noise floor it is being
+judged against; a single number for "the noise" is not available.
+
+**And a flaw in my own identification fix.** The `RUN_NAME` prompt hash was computed on the Windows
+working-tree file with CRLF, giving `3a1eaf`, while the prompt that reached Kaggle hashes to
+`c43059`. It still distinguished runs, which was its purpose, but it could not be recomputed from
+the committed file — an identifier that identifies and cannot be verified. Now hashed over
+normalised content, and `acf01aa` normalises to `c43059`, matching the run. That is the third
+defect in this one small fix: it first read the file at notebook runtime (FileNotFoundError, one
+errored kernel), then hashed unnormalised bytes.

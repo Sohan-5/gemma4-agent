@@ -6,8 +6,13 @@ import hashlib as _bh
 # Six hex of the prompt's sha256, computed HERE at build time and injected into the settings
 # cell as a literal. The first attempt computed it inside that cell, which runs on Kaggle
 # BEFORE cell 1 creates submission/ - FileNotFoundError and one errored kernel (FINDINGS 42).
+# Hash NORMALISED content: the Windows working tree stores CRLF but %%writefile lands LF on
+# Kaggle, so hashing raw bytes gave 3a1eaf at build time for a prompt that hashes to c43059
+# where it actually ran. The name still distinguished runs, but could not be verified against
+# the committed file - an identifier that identifies and cannot be checked (FINDINGS 42).
 PROMPT_HASH_LITERAL = _bh.sha256(
-    open('submission/prompts/system.md', 'rb').read()).hexdigest()[:6]
+    open('submission/prompts/system.md', 'rb').read()
+    .replace(bytes([13, 10]), bytes([10]))).hexdigest()[:6]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sub = ROOT / 'submission'
