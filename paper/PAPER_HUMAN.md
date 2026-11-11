@@ -2,7 +2,7 @@
 
 *Six measurement failures in a 4B coding agent, the protocol that caught the seventh before it cost us a run, and a noise floor that invalidated four of our own experiments*
 
-Sohan W., independent researcher · Kaggle `sohanw23` · November 2026
+Sohan Walawalkar, independent researcher · Kaggle `sohanw23` · November 2026
 
 ## Abstract
 
@@ -44,7 +44,7 @@ Comparisons are paired on identical task sets, with McNemar's exact test and dis
 
 ## IV. Results
 
-The anchor condition is no adapter, corrected prompt, all 129 tasks, run three times: resolved 14, 10 and 10, pooling to 8.8% (34/387, Wilson 95% CI 6.4–12.0%), with a patch produced 90.7% of the time and the right file touched 60.7%. The agent almost always does *something*, reaches the right file three fifths of the time, and converts that to a patch one time in six (Figure 1).
+The anchor condition is no adapter, corrected prompt, all 129 tasks, run three times: resolved 14, 10 and 10, pooling to 8.8% (34/387, Wilson 95% CI 6.4–12.0%), with a patch produced 90.7% of the time and the right file touched 60.7%. The agent almost always does *something*, reaches the right file three fifths of the time, and converts that to a patch one time in six (Fig. 1).
 
 ![Figure 1: in two of the three 129-task runs the agent produces a patch about 89% of the time, reaches a gold file 55-64% of the time, and resolves 8-11%.](fig1_funnel.png)
 
@@ -101,7 +101,7 @@ Fixing it produced our strongest result, and not the one we wanted. With a layer
 | copied from our documentation | 76 | 13.2% | 21.1% | 23.7% |
 | written from the issue | 19 | 42.1% | 63.2% | 68.4% |
 
-The gap gives z=3.60, p=0.0003 (Figure 2). The 63.2% reproduces the 60.5% measured offline, so the component was never the problem. That split is observational rather than randomised, and it is the offline benchmark over all 129 tasks that keeps the claim standing. Better retrieval also did not convert: 6.6% resolved with copied queries against 5.3% with self-written ones.
+The gap gives z=3.60, p=0.0003 (Fig. 2). The 63.2% reproduces the 60.5% measured offline, so the component was never the problem. That split is observational rather than randomised, and it is the offline benchmark over all 129 tasks that keeps the claim standing. Better retrieval also did not convert: 6.6% resolved with copied queries against 5.3% with self-written ones.
 
 ![Figure 2: with a query copied from the documentation the localiser reaches hit@3 of 21.1%; with a query written from the issue, 63.2%, matching the offline benchmark.](fig2_query_source.png)
 
@@ -182,6 +182,6 @@ We publish per-task tables for every run, per-call tables for the 129-task runs,
 
 [9] H. K. Jha, "gemma4-graph-retrieval-benchmark," Hugging Face dataset. [Online]. Available: https://huggingface.co/datasets/HIMANSHUKUMARJHA/gemma4-graph-retrieval-benchmark
 
-[10] sohanw23, "Gemma 4 E4B agent: measurement tables," Kaggle dataset, CC0-1.0, Nov. 2026. [Online]. Available: https://www.kaggle.com/datasets/sohanw23/gemma4-e4b-agent-measurements
+[10] S. Walawalkar, "Gemma 4 E4B agent: measurement tables," Kaggle dataset, CC0-1.0, Nov. 2026. [Online]. Available: https://www.kaggle.com/datasets/sohanw23/gemma4-e4b-agent-measurements
 
-[11] sohanw23, "Plausible, complete and wrong: reproduction," Kaggle notebook, Nov. 2026. [Online]. Available: https://www.kaggle.com/code/sohanw23/plausible-complete-and-wrong-reproduction
+[11] S. Walawalkar, "Plausible, complete and wrong: reproduction," Kaggle notebook, Nov. 2026. [Online]. Available: https://www.kaggle.com/code/sohanw23/plausible-complete-and-wrong-reproduction

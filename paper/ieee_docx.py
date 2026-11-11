@@ -31,8 +31,8 @@ FONT = 'Times New Roman'
 BODY_PT = 10.0
 SMALL_PT = 9.0
 CAPTION_PT = 8.0
-COL_IN = 3.4                      # usable width inside one column
-SPAN_IN = 7.0                     # usable width across both columns
+COL_IN = 3.5                      # one column, exactly: (7.25 - 0.25) / 2
+SPAN_IN = 7.25                    # both columns: the full text block
 
 
 def aspect(path):
