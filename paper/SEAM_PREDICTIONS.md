@@ -206,3 +206,45 @@ own methodological argument used constructively. P1 confirmed and P2 refuted: th
 selection bias, and §3.4's honesty note was right to flag it. P1 refuted: a 4B model copies
 whatever example it is shown, including a placeholder, which is a stronger version of the
 finding than the paper currently makes.
+
+## Results of the second pre-registration
+
+The arm that ran was **not** the single-variable build requested: it carries all four prompt
+changes (locate guard, collected-nothing guard, 2–8-line edit rule, retry rule), because it was
+already running before the request was sent. So P1, P2 and P5 remain valid as manipulation
+checks — each targets a different change — while P3 and P4 cannot be attributed to any single
+one. Config difference verified from the traces before anything was analysed
+(`kaggle/audit_repeat.py`): the prompt is 4,759 characters against v21's 3,294.
+
+| # | prediction | result | verdict |
+|---|---|---|---|
+| P1 | canned-query rate below 10% | the canned string is **gone**; 143 distinct queries of 188, mean length 6.8 words against 2.4 | **confirmed** |
+| P2 | in-harness hit@3 above 45% | **29.5% → 70.0%** (hit@1 18.9% → 50.0%), above the 60.5% offline benchmark | **confirmed, and exceeded** |
+| P3 | gold-file contact rises, inside the noise | **71 → 90 of 129, McNemar p=0.001** | **refuted — it is significant** |
+| P4 | resolved does not move | 10 → 13, p=0.508 | **confirmed** |
+| P5 | vacuous class stays near 28 | **28 → 8** | refuted, by the collected-nothing guard, which the P5 counterfactual did not include |
+
+### What this establishes, and what it does not
+
+**The paper's first significant outcome.** Gold-file contact 71 → 90 at p=0.001, with its
+mechanism confirmed in advance: the queries stopped being copied (P1), retrieval quality roughly
+doubled (P2), and contact with the right file followed. The other three changes do not plausibly
+affect retrieval, so the chain is attributable to the query guard even though the arm is not
+isolated.
+
+**And it confirms the repair gate rather than refuting it.** Retrieval quality went from 29.5% to
+70.0% hit@3 — better than the offline benchmark, because an agent writing identifiers beats the
+raw problem statement — and **resolved still did not move** (10 → 13, p=0.508). Localisation was
+never the binding constraint. That is the paper's central empirical claim, now tested by
+intervention rather than inferred from a decomposition.
+
+**The edit-size rule moved its target and made things slightly worse.** Single-line edits fell
+from 125 of 394 calls to 45 of 430, and non-uniqueness failures fell from 68 to 26 — the
+mechanism the U-shape predicted. But overall edit failure went **48.7% → 51.9%**, because
+`old_string not found` rose from 121 to 196: the model traded uniqueness failures for
+reproduction failures at no net gain. The U-shape was correlational, we said so in the
+claims-not-made table, and acting on it has now been measured and did not pay. That is the
+fourth intervention in this project to move its mechanism without moving its outcome.
+
+**A new minor defect.** 15 of 188 locate calls sent an **empty** query. The guard removed the
+copied example without giving the model a rule for what to send when it has no identifiers.
