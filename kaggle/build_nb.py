@@ -1,6 +1,14 @@
 """Regenerate kaggle/gemma4-agent-dev-eval.ipynb from the files in submission/.
 Run from the project root: python kaggle/build_nb.py  (needs: pip install nbformat)"""
 import nbformat as nbf, pathlib
+import hashlib as _bh
+
+# Six hex of the prompt's sha256, computed HERE at build time and injected into the settings
+# cell as a literal. The first attempt computed it inside that cell, which runs on Kaggle
+# BEFORE cell 1 creates submission/ - FileNotFoundError and one errored kernel (FINDINGS 42).
+PROMPT_HASH_LITERAL = _bh.sha256(
+    open('submission/prompts/system.md', 'rb').read()).hexdigest()[:6]
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sub = ROOT / 'submission'
 nb = nbf.v4.new_notebook()
@@ -55,12 +63,10 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
-# The prompt is not in CONDITION, so two arms with different prompts used to produce the same
-# RUN_NAME and the same results directory - v25 and a v21 repeat would both be
-# 'e4b_full_n129_r1'. A sibling session downloaded one and reasonably took it for the other.
-# Six hex of the prompt's sha256 makes the run name say which prompt it ran (FINDINGS 41).
-import hashlib as _hashlib
-PROMPT_HASH = _hashlib.sha256(open('submission/prompts/system.md', 'rb').read()).hexdigest()[:6]
+# RUN_NAME carries six hex of the prompt's sha256, injected at build time: without it two arms
+# with different prompts share a results directory, and v25 and a v21 repeat would both be
+# 'e4b_full_n129_r1' (FINDINGS 41).
+PROMPT_HASH = '""" + PROMPT_HASH_LITERAL + """'
 RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
 print(RUN_NAME)""")
 
