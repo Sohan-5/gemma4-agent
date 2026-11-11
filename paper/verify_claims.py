@@ -197,6 +197,35 @@ for f in glob.glob('runs/v21/traces/*.json'):
 check_t('median gold-file length, lines',
         statistics.median(gold_lines) if gold_lines else 0, 925, 1)
 
+# ---- the four-change arm ------------------------------------------------------------------
+if os.path.isdir('runs/v25'):
+    print()
+    print('THE FOUR-CHANGE ARM  (runs/v25, paired against v21)')
+    v25 = load('runs/v25/results_e4b_full_n129_r1.csv')
+    ids25 = sorted(set(v25) & set(v21))
+    check('arm: resolved', sum(1 for i in ids25 if tr(v25[i]['resolved'])), 13, 0)
+    check('arm: gold-file contact',
+          sum(1 for i in ids25 if tr(v25[i]['touched_gold_file'])), 90, 0)
+    n01 = sum(1 for i in ids25
+              if not tr(v25[i]['touched_gold_file']) and tr(v21[i]['touched_gold_file']))
+    n10 = sum(1 for i in ids25
+              if tr(v25[i]['touched_gold_file']) and not tr(v21[i]['touched_gold_file']))
+    nn = n01 + n10
+    pv = min(1.0, sum(math.comb(nn, k) for k in range(0, min(n01, n10) + 1)) / 2 ** nn * 2)
+    check('arm: gold-file McNemar p', pv, 0.001, 0.001, f'(discordant {n10}+{n01})')
+    c25 = list(csv.DictReader(open('runs/v25/calls.csv', encoding='utf-8')))
+    loc25 = [r for r in c25 if r['tool'] == 'run_skill_script']
+    check('arm: calls sending the canned example',
+          sum(1 for r in loc25 if r['locate_query_canned'] == 'True'), 0, 0)
+    e25 = [r for r in c25 if r['tool'] == 'edit_file' and r['status'] in ('ok', 'error')]
+    check('arm: edit failure rate %',
+          100 * sum(1 for r in e25 if r['status'] == 'error') / len(e25), 51.9)
+    check('arm: non-uniqueness failures',
+          sum(1 for r in e25 if r['edit_error_class'] == 'old_string not unique'), 26, 0)
+else:
+    gap('the four-change arm (hit@3 70.0%, gold-file contact 90, edit failure 51.9%)',
+        'runs/v25 is not present in this checkout.')
+
 # ---- what cannot be re-derived, and why -------------------------------------------------
 gap('I4 manipulation check (edit failure 47->49%, >3 lines 52->56%, 86 calls, median 4 lines)',
     'v14 and v16 retain per-task tables with no call-level columns and no traces, so the '
