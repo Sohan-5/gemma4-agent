@@ -135,7 +135,7 @@ def main():
     print()
     if bad:
         sys.exit('DISAGREES with the paper: ' + ', '.join(bad))
-    print('every value matches PAPER.md')
+    print('every value matches the paper')
 
 
 if __name__ == '__main__':

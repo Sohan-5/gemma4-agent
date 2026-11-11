@@ -19,6 +19,7 @@ import ast
 import collections
 import csv
 import glob
+import hashlib
 import json
 import math
 import os
@@ -67,25 +68,67 @@ def wilson(k, n):
     return 100 * (c - h), 100 * (c + h)
 
 
-print('THE ANCHOR  (runs/v15, runs/v21 per-task tables)')
+def mcnemar(ids, fa, fb):
+    """Exact two-sided McNemar on paired booleans: (b_only, a_only, p)."""
+    n01 = sum(1 for i in ids if not fa(i) and fb(i))
+    n10 = sum(1 for i in ids if fa(i) and not fb(i))
+    nn = n01 + n10
+    if nn == 0:
+        return n10, n01, 1.0
+    return n10, n01, min(1.0, sum(math.comb(nn, t) for t in range(0, min(n01, n10) + 1)) / 2 ** nn * 2)
+
+
+def sysprompt(run):
+    """The system prompt as a run actually saw it. Published as a file, so this needs no traces."""
+    return open(f'runs/{run}/system_as_run.md', encoding='utf-8').read().rstrip('\n')
+
+
+print('THE ANCHOR  (three 129-task runs of one configuration)')
 v15 = load('runs/v15/results_e4b_full_n129_r1.csv')
 v21 = load('runs/v21/results_e4b_full_n129_r1.csv')
-k = sum(1 for r in list(v15.values()) + list(v21.values()) if tr(r['resolved']))
-n = len(v15) + len(v21)
+v26 = load(glob.glob('runs/v26/results_e4b_full_n129_r1*.csv')[0])
+for nm, r, want in (('run 1 (v15)', v15, 14), ('run 2 (v21)', v21, 10), ('run 3 (v26)', v26, 10)):
+    check(f'{nm}: resolved', sum(1 for x in r.values() if tr(x['resolved'])), want, 0)
+pool = [x for r in (v15, v21, v26) for x in r.values()]
+k, n = sum(1 for x in pool if tr(x['resolved'])), len(pool)
 lo, hi = wilson(k, n)
-check('pooled resolve rate %', 100 * k / n, 9.3)
-check('pooled Wilson lower bound', lo, 6.3, 0.1)
-check('pooled Wilson upper bound', hi, 13.5, 0.1)
+check('pooled resolved', k, 34, 0)
+check('pooled tasks', n, 387, 0)
+check('pooled resolve rate %', 100 * k / n, 8.8)
+check('pooled Wilson lower bound', lo, 6.4, 0.1)
+check('pooled Wilson upper bound', hi, 12.0, 0.1)
 check('pooled patch production %',
-      100 * sum(1 for r in list(v15.values()) + list(v21.values())
-                if int(r['patch_chars'] or 0) > 0) / n, 89.5)
+      100 * sum(1 for x in pool if int(x['patch_chars'] or 0) > 0) / n, 90.7)
 check('pooled gold-file contact %',
-      100 * sum(1 for r in list(v15.values()) + list(v21.values())
-                if tr(r['touched_gold_file'])) / n, 59.3)
-a = {i for i, r in v15.items() if tr(r['resolved'])}
-b = {i for i, r in v21.items() if tr(r['resolved'])}
-check('tasks resolved in BOTH 129-task runs', len(a & b), 7, 0)
-check('tasks ever resolved, either run', len(a | b), 17, 0)
+      100 * sum(1 for x in pool if tr(x['touched_gold_file'])) / n, 60.7)
+
+# ---- the exact repeat ---------------------------------------------------------------------
+# This is why the arm below is paired against v26 rather than v21, and why the paper withdraws
+# a p=0.001. It checks the two runs really were one configuration before reporting anything
+# about noise: a repeat that was not a repeat yields a clean, plausible, wrong noise floor,
+# which is the defect class this paper is about.
+print('\nTHE EXACT REPEAT  (runs/v21 vs runs/v26, same configuration)')
+h26 = hashlib.sha256(sysprompt('v26').encode()).hexdigest()[:12]
+check('v21 and v26 system prompts byte-identical',
+      float(sysprompt('v21') == sysprompt('v26')), 1.0, 0, f'(sha256[:12] {h26})')
+check('v25 system prompt differs from the baselines',
+      float(sysprompt('v25') != sysprompt('v26')), 1.0, 0)
+ids26 = sorted(set(v21) & set(v26))
+check('repeat: tasks paired', len(ids26), 129, 0)
+check('repeat: resolved, run 2', sum(1 for i in ids26 if tr(v21[i]['resolved'])), 10, 0)
+check('repeat: resolved, run 3', sum(1 for i in ids26 if tr(v26[i]['resolved'])), 10, 0)
+g, l, pv = mcnemar(ids26, lambda i: tr(v21[i]['resolved']), lambda i: tr(v26[i]['resolved']))
+check('repeat: resolved discordant', g + l, 2, 0)
+check('repeat: resolved McNemar p', pv, 1.000, 0.001)
+check('repeat: gold-file contact, run 2',
+      sum(1 for i in ids26 if tr(v21[i]['touched_gold_file'])), 71, 0)
+check('repeat: gold-file contact, run 3',
+      sum(1 for i in ids26 if tr(v26[i]['touched_gold_file'])), 82, 0)
+g, l, pv = mcnemar(ids26, lambda i: tr(v21[i]['touched_gold_file']),
+                   lambda i: tr(v26[i]['touched_gold_file']))
+check('repeat: gold-file discordant', g + l, 25, 0)
+check('repeat: gold-file McNemar p', pv, 0.043, 0.001,
+      '<- two identical configurations, significant: section 3.1')
 
 print('\nTHE NOISE FLOOR  (runs/v8 vs runs/v9, same config, same tasks)')
 v8 = load(glob.glob('runs/v8/*.csv')[0])
@@ -196,6 +239,61 @@ for f in glob.glob('runs/v21/traces/*.json'):
         gold_lines.append(max(seen.values()))
 check_t('median gold-file length, lines',
         statistics.median(gold_lines) if gold_lines else 0, 925, 1)
+
+# ---- the four-change arm ------------------------------------------------------------------
+if os.path.isdir('runs/v25'):
+    print()
+    print('THE LOCATE GUARD  (runs/v25, paired against the FRESH baseline runs/v26)')
+    v25 = load('runs/v25/results_e4b_full_n129_r1.csv')
+    ids25 = sorted(set(v25) & set(v26))
+    check('arm: tasks paired against the fresh baseline', len(ids25), 129, 0)
+    check('arm: resolved', sum(1 for i in ids25 if tr(v25[i]['resolved'])), 13, 0)
+    check('arm: gold-file contact',
+          sum(1 for i in ids25 if tr(v25[i]['touched_gold_file'])), 90, 0)
+    g, l, pv = mcnemar(ids25, lambda i: tr(v26[i]['touched_gold_file']),
+                       lambda i: tr(v25[i]['touched_gold_file']))
+    check('arm: gold-file McNemar p vs fresh baseline', pv, 0.169, 0.001,
+          f'(discordant {g}+{l}) NOT significant')
+    g, l, pv = mcnemar(ids25, lambda i: tr(v26[i]['resolved']), lambda i: tr(v25[i]['resolved']))
+    check('arm: resolved McNemar p vs fresh baseline', pv, 0.453, 0.001,
+          f'(discordant {g}+{l}) NOT significant')
+    # The withdrawn figure, kept as a check because the paper reports having made this error.
+    gp, lp, pvp = mcnemar(ids25, lambda i: tr(v21[i]['touched_gold_file']),
+                          lambda i: tr(v25[i]['touched_gold_file']))
+    check('arm: the WITHDRAWN p, measured against the low run v21', pvp, 0.001, 0.001,
+          '<- section 3.4 reports this as an artifact')
+
+    print('\n  the mechanism, in all three runs (section 3.4)')
+    mech = {}
+    for run, res in (('v21', v21), ('v26', v26), ('v25', v25)):
+        rows = list(csv.DictReader(open(f'runs/{run}/calls.csv', encoding='utf-8')))
+        loc_r = [r for r in rows if r['tool'] == 'run_skill_script']
+        first_r = {}
+        for r in loc_r:
+            if r['locate_returned_ranking'] == 'True':
+                first_r.setdefault(r['task'], r)
+        nn = hh = 0
+        for task, r in first_r.items():
+            gold = set(plist(res.get(task, {}).get('gold_files')))
+            if not gold:
+                continue
+            nn += 1
+            top = [x for x in (r['locate_top_files'] or '').split('|') if x]
+            hh += bool(gold & set(top[:3]))
+        mech[run] = (100 * sum(1 for r in loc_r if r['locate_query_canned'] == 'True') / len(loc_r),
+                     100 * hh / nn, rows)
+    for run, want_canned, want_hit in (('v21', 64.7, 29.5), ('v26', 64.7, 31.2), ('v25', 0.0, 70.0)):
+        check(f'{run}: calls sending the canned example %', mech[run][0], want_canned)
+        check(f'{run}: in-harness hit@3 %', mech[run][1], want_hit)
+
+    e25 = [r for r in mech['v25'][2] if r['tool'] == 'edit_file' and r['status'] in ('ok', 'error')]
+    check('arm: edit failure rate %',
+          100 * sum(1 for r in e25 if r['status'] == 'error') / len(e25), 51.9)
+    check('arm: non-uniqueness failures',
+          sum(1 for r in e25 if r['edit_error_class'] == 'old_string not unique'), 26, 0)
+else:
+    gap('the locate guard (hit@3 70.0%, gold-file contact 90, edit failure 51.9%)',
+        'runs/v25 is not present in this checkout.')
 
 # ---- what cannot be re-derived, and why -------------------------------------------------
 gap('I4 manipulation check (edit failure 47->49%, >3 lines 52->56%, 86 calls, median 4 lines)',
