@@ -329,8 +329,8 @@ md("""
 ## 8. Word count
 
 The competition's rule reads, verbatim: "Scope: 3,000 words maximum, reporting original,
-unpublished research." It does not say whether table cells count, so the paper holds prose
-alone under 3,000 and reports both numbers.
+unpublished research." It does not say whether table cells or the reference list count, so the
+paper holds body prose alone under 3,000 and reports every figure separately.
 """)
 
 code("""

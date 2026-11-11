@@ -41,18 +41,28 @@ def words(lines):
     return [w for w in text.split() if any(c.isalnum() for c in w)]
 
 
+def split_references(text):
+    """Separate the reference list, which no venue counts toward a word limit."""
+    m = re.search(r'^#{1,6}\s*references\s*$', text, re.M | re.I)
+    return (text[:m.start()], text[m.start():]) if m else (text, '')
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else 'paper/PAPER.md'
     text = open(path, encoding='utf-8').read()
-    prose, tables, other = classify(text)
+    body, refs = split_references(text)
+    prose, tables, other = classify(body)
     p, t, o = len(words(prose)), len(words(tables)), len(words(other))
+    rp, rt, ro = (len(words(x)) for x in classify(refs))
+    r = rp + rt + ro
     print(f'{path}')
-    print(f'  prose            {p:5d}   <- the number that must be under 3,000')
+    print(f'  body prose       {p:5d}   <- the number that must be under 3,000')
     print(f'  table cells      {t:5d}')
     print(f'  headings/code/alt{o:5d}')
-    print(f'  prose + tables   {p+t:5d}')
-    print(f'  everything       {p+t+o:5d}')
-    print(f'  headroom on prose: {3000-p:+d}')
+    print(f'  reference list   {r:5d}   (excluded: a bibliography is not prose)')
+    print(f'  body + tables    {p+t:5d}')
+    print(f'  everything       {p+t+o+r:5d}')
+    print(f'  headroom on body prose: {3000-p:+d}')
 
     if '--sections' in sys.argv:
         print('\nper section (prose words only):')
