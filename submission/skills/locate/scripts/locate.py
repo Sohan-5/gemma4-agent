@@ -254,6 +254,14 @@ def main():
     a = ap.parse_args()
     query = " ".join(a.query)
     print(f"# query: {query!r}")
+    if not query.strip():
+        # 15 of 188 calls in v25 sent an empty query: removing the documentation example
+        # (FINDINGS 29) took away the only thing that showed what a query looks like.
+        print("ERROR: the query is empty. Send 3-8 words copied from the issue:")
+        print("  the function, class or parameter names it mentions;")
+        print("  its error message in quotes;")
+        print("  failing that, the nouns from the issue title.")
+        return 2
     if is_canned(query):
         print("ERROR: that query is the example from the documentation, not this issue.")
         print("Call locate again with identifiers copied from the issue you are solving:")

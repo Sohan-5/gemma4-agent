@@ -2318,3 +2318,38 @@ doubled, and 62 of the 70 correctly-located tasks reached a gold file. The sibli
 pre-registered predictions for a guard-only arm (P1 canned under 10%, P2 hit@3 above 45%, P3
 gold-file rises, P4 resolve does not move) are **all borne out here**, which makes a separate
 guard-only arm largely redundant: its mechanism is established and its outcome prediction held.
+
+### 41a. Three follow-ups from v25, and one intervention withdrawn
+
+**The query guard created an empty-query hole.** 15 of 188 `locate` calls in v25 sent an empty
+query. Removing the documentation example (FINDINGS 29) took away the only thing that showed the
+model what a query looks like, so some calls sent nothing at all - the third time now that fixing
+one defect created the next. `locate.py` refuses an empty query and says what to send; the prompt
+adds a fallback for issues that name no identifiers. Found by the paper session.
+
+**The edit-size prescription is withdrawn.** It has now failed in both directions:
+
+| prompt rule | overall edit failure | where the mass went |
+| --- | --- | --- |
+| "ONE line, never more than three" (v21) | 48.7% | 125 one-line calls, that band fails at 51.2% |
+| "two to eight lines" (v25) | **51.9%** | 9+ line calls 68 -> 141, that band fails at 61.0% |
+
+The rule did exactly what it was told to do each time, and the model overshot in whichever
+direction it was pushed: non-uniqueness failures fell 68 to 26 as intended, while `not found`
+rose 121 to 196. No net gain, twice. The U-shape was explicitly refused a causal reading in
+`PAPER_REVIEW` before the arm ran, and acting on it did not pay - so the honest response is to
+stop prescribing a length. The replacement states the mechanism instead: copy the lines you are
+changing, and if the snippet is not unique add one line above and below and retry. That routes on
+the actual error rather than guessing a band, and it cannot be overshot in the way a number can.
+
+**`skill_name` is still omitted on 39 of 188 calls (20.7%)**, against 22 of 119 (18.5%) in v21.
+Three documentation attempts have not moved it, and the rate is stable across runs, so it is
+plausibly a property of the model's tool-call generation rather than something a prompt can fix.
+Each failed call costs a whole tool call. Worth one attempt at a different shape - the skill
+reads the query from a positional argument today - but not another documentation rewrite.
+
+**The strategic reading, which the paper session put well.** Retrieval roughly doubled (hit@3
+29.5% to 70.0%) and resolve did not move. That tests the repair gate by intervention rather than
+inferring it from a decomposition, and it means **remaining competition effort belongs on the
+repair side**. Retrieval is now demonstrably not the constraint: 90 of 129 tasks reach a gold
+file and 78 of them still produce the wrong patch.
