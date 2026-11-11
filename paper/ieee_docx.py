@@ -25,7 +25,7 @@ from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from docx.shared import Inches, Pt
+from docx.shared import Inches, Pt, Twips
 
 FONT = 'Times New Roman'
 BODY_PT = 10.0
@@ -125,6 +125,82 @@ def para(doc, size=BODY_PT, before=0, after=4, align=WD_ALIGN_PARAGRAPH.JUSTIFY,
     return p
 
 
+def numeric_column(cells):
+    """Does this column hold figures rather than prose? Those are centred under the heading."""
+    vals = [c.strip() for c in cells if c.strip()]
+    if not vals:
+        return False
+    hits = sum(1 for v in vals
+               if re.fullmatch(r'[0-9][0-9,./+–-]*%?', v) or len(v) <= 6)
+    return hits >= max(1, int(0.7 * len(vals)))
+
+
+def column_widths(header, cols, total_tw):
+    """Share the column's width out by how much text each table column has to hold.
+
+    Word autofits a table to its content unless the layout is fixed, which is how these tables
+    came to be wider than the text column they sit in. Fixing the layout means the widths here
+    are the widths in the document, so they have to be derived rather than guessed.
+    """
+    n = len(header)
+    floor = max(int(0.42 * 1440), total_tw // (3 * n))
+    weight = []
+    for j in range(n):
+        longest = max([len(str(header[j]))] + [len(str(c)) for c in cols[j]] or [1])
+        weight.append(max(longest, 3) ** 0.75)          # damped: long prose should not dominate
+    scale = (total_tw - floor * n) / sum(weight)
+    widths = [int(floor + w * scale) for w in weight]
+    widths[-1] += total_tw - sum(widths)                # absorb rounding, so the sum is exact
+    return widths
+
+
+def fix_geometry(table, widths):
+    """Pin the table to exactly these column widths, flush with the text column."""
+    total = sum(widths)
+    tblPr = table._tbl.tblPr
+
+    def put(tag, attrs):
+        for old in tblPr.findall(qn(tag)):
+            tblPr.remove(old)
+        el = tblPr.makeelement(qn(tag), {})
+        for k, v in attrs.items():
+            el.set(qn(k), v)
+        order = ['w:tblStyle', 'w:tblpPr', 'w:tblOverlap', 'w:bidiVisual',
+                 'w:tblStyleRowBandSize', 'w:tblStyleColBandSize', 'w:tblW', 'w:jc',
+                 'w:tblCellSpacing', 'w:tblInd', 'w:tblBorders', 'w:shd', 'w:tblLayout',
+                 'w:tblCellMar', 'w:tblLook']
+        rank = order.index(tag)
+        before = None
+        for child in tblPr:
+            name = child.tag.split('}')[-1]
+            if ('w:' + name) in order and order.index('w:' + name) > rank:
+                before = child
+                break
+        if before is None:
+            tblPr.append(el)
+        else:
+            before.addprevious(el)
+        return el
+
+    put('w:tblW', {'w:w': str(total), 'w:type': 'dxa'})
+    put('w:tblInd', {'w:w': '0', 'w:type': 'dxa'})
+    put('w:tblLayout', {'w:type': 'fixed'})
+    mar = put('w:tblCellMar', {})
+    for side, val in (('left', '72'), ('right', '72'), ('top', '18'), ('bottom', '18')):
+        e = mar.makeelement(qn('w:' + side), {})
+        e.set(qn('w:w'), val)
+        e.set(qn('w:type'), 'dxa')
+        mar.append(e)
+
+    grid = table._tbl.find(qn('w:tblGrid'))
+    if grid is not None:
+        for col, w in zip(grid.findall(qn('w:gridCol')), widths):
+            col.set(qn('w:w'), str(w))
+    for row in table.rows:
+        for cell, w in zip(row.cells, widths):
+            cell.width = Twips(w)
+
+
 def add_table(doc, rows, number):
     header = tuple(rows[0])
     caption = TABLE_CAPTIONS.get(header)
@@ -136,18 +212,16 @@ def add_table(doc, rows, number):
     runs(cap, caption, size=CAPTION_PT)
 
     body = rows[2:]
-    t = doc.add_table(rows=1 + len(body), cols=len(header))
+    ncol = len(header)
+    t = doc.add_table(rows=1 + len(body), cols=ncol)
     t.style = 'Table Grid'
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
-    t.autofit = False
-    total = Inches(COL_IN)
-    if len(header) > 3:
-        first = int(total * 0.30)
-        rest = int((total - first) / (len(header) - 1))
-        widths = [first] + [rest] * (len(header) - 1)
-    else:
-        widths = [int(total / len(header))] * len(header)
-    size = CAPTION_PT if len(header) > 3 else SMALL_PT - 1
+
+    cols = [[(r[j] if j < len(r) else '') for r in body] for j in range(ncol)]
+    widths = column_widths(header, cols, int(COL_IN * 1440))
+    centred = [numeric_column(c) for c in cols]
+    size = CAPTION_PT if ncol > 3 else SMALL_PT - 1
+
     hdr = t.rows[0]._tr.get_or_add_trPr()
     hdr.append(hdr.makeelement(qn('w:tblHeader'), {}))   # repeat across a column break
     for j, text in enumerate(header):
@@ -158,14 +232,17 @@ def add_table(doc, rows, number):
         c.paragraphs[0].paragraph_format.space_after = Pt(1)
         shade(c)
     for i, row in enumerate(body, start=1):
-        for j in range(len(header)):
+        for j in range(ncol):
             c = t.cell(i, j)
             c.paragraphs[0].text = ''
+            # A numeric column reads as a column only if its cells sit under their heading;
+            # left-aligned figures under a centred heading is what looked broken.
+            c.paragraphs[0].alignment = (WD_ALIGN_PARAGRAPH.CENTER if centred[j]
+                                         else WD_ALIGN_PARAGRAPH.LEFT)
             runs(c.paragraphs[0], row[j] if j < len(row) else '', size=size)
             c.paragraphs[0].paragraph_format.space_after = Pt(1)
-    for row in t.rows:
-        for j, c in enumerate(row.cells):
-            c.width = widths[j]
+
+    fix_geometry(t, widths)
     para(doc, after=4)
 
 
