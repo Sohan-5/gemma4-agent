@@ -2250,3 +2250,71 @@ A third attempt that skips either check is not worth starting: both failures so 
 invisible in the training metrics and visible only in behaviour, and the loss curve was healthy
 in both runs (0.76 and 0.78 final). **Final loss is not evidence that an adapter works**, which
 is the clearest single lesson from 11.08 GPU-hours.
+
+## 41. The four-change arm: localisation significantly improved, resolve did not move (v25, n=129)
+
+`runs/v25/`, E4B, `full`, no adapter, 129 tasks, 3.5 h. Config identified from the output's own
+`submission/prompts/system.md`, committed as `runs/v25/system_as_run.md` — **necessary, because
+`RUN_NAME` does not encode the prompt**, so this arm and a v21 repeat both write
+`results/e4b_full_n129_r1/` and both report `condition: full`. A sibling session downloaded this
+output and reasonably inferred it was the repeat. Lesson: `RUN_NAME` must include a prompt hash,
+and until it does, every archived run needs the prompt it actually ran stored beside it.
+
+**The manipulation checks, in the order they were registered, before any outcome was read.**
+
+| check | v21 | v25 | verdict |
+| --- | --- | --- | --- |
+| canned `locate` queries | 77 of 119 (64.7%) | **0 of 188 (0.0%)** | guard worked completely |
+| mean query length, words | 2.4 | 6.8 | queries now come from the issue |
+| tasks whose every test run was vacuous | 28 | **8** | collected-nothing guard worked |
+| test runs attempted | 144 | 184 | more verification attempted |
+| retry rate after a red test | 11/41 (26.8%) | 14/40 (35.0%) | retry rule moved behaviour, modestly |
+| 1-line edit calls | 125 | 45 | edit-size rule moved behaviour |
+
+All four interventions changed the behaviour they targeted. That has not been true of any
+previous arm in this project.
+
+**Retrieval, and the mechanism behind the outcome:**
+
+| | v21 | v25 | offline benchmark |
+| --- | --- | --- | --- |
+| in-harness file hit@1 | 18.9% | **50.0%** | 40.3% |
+| in-harness file hit@3 | 29.5% | **70.0%** | 60.5% |
+
+In-harness hit@3 now **exceeds** the offline benchmark, because a query the agent composes from
+the issue beats the raw problem statement the benchmark used. FINDINGS 29 argued the component
+was never the problem and the benchmark had fed it an input the deployed system never produced;
+this confirms it from the other direction. Of the 70 tasks where `locate` hit@3 was correct the
+agent touched a gold file in 62; of the 30 where it missed, 11.
+
+**Outcome, paired on the same 129 tasks against v21:**
+
+| metric | v21 | v25 | v25-only | v21-only | McNemar exact |
+| --- | --- | --- | --- | --- | --- |
+| touched a gold file | 71 | **90** | 25 | 6 | **p = 0.001** |
+| resolved | 10 | 13 | 6 | 3 | p = 0.508 |
+| produced a patch | 116 | 120 | 11 | 7 | p = 0.481 |
+
+Bands: `wrong_place` **44 → 30**, `right_place_wrong_patch` **62 → 78**, `no_patch` 13 → 8.
+
+**This is the project's first statistically significant improvement on any outcome metric**, and
+its shape is exactly what the two-gate model predicts: tasks moved past the localisation gate and
+piled up against the repair gate. Resolve rose 10 to 13 and is **not** significant; at n=32
+identical configurations differ by 3 on resolve, and the n=129 noise floor has never been
+measured, so 10 to 13 cannot be called an improvement. The pending exact repeat is what would
+settle it.
+
+**One intervention backfired.** Edit failure rose 48.7% to **51.9%**, because "two to eight
+lines" moved the mass of edits past eight: 9+ line calls went 68 to 141, and that band fails at
+61.0%. `old_string not unique` fell from 35.4% to 11.7% of failures, which the rule was meant to
+do, but `not found` rose from 63.0% to 87.9%. So the rule fixed the mechanism it targeted and
+imported the other one. The 2-8 band is still the minimum (46.2% and 48.2%), so the right
+correction is an explicit ceiling — "two to eight lines, never more than eight" — not a return to
+one line.
+
+**Attribution.** Four changes, so no single one is credited by this arm. The gold-file gain is
+nonetheless safely the locate guard's: canned queries went to exactly zero, hit@3 more than
+doubled, and 62 of the 70 correctly-located tasks reached a gold file. The sibling session's
+pre-registered predictions for a guard-only arm (P1 canned under 10%, P2 hit@3 above 45%, P3
+gold-file rises, P4 resolve does not move) are **all borne out here**, which makes a separate
+guard-only arm largely redundant: its mechanism is established and its outcome prediction held.

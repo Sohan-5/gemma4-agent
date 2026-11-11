@@ -55,7 +55,13 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}_n{N_TASKS}_r{REPEAT}'
+# The prompt is not in CONDITION, so two arms with different prompts used to produce the same
+# RUN_NAME and the same results directory - v25 and a v21 repeat would both be
+# 'e4b_full_n129_r1'. A sibling session downloaded one and reasonably took it for the other.
+# Six hex of the prompt's sha256 makes the run name say which prompt it ran (FINDINGS 41).
+import hashlib as _hashlib
+PROMPT_HASH = _hashlib.sha256(open('submission/prompts/system.md', 'rb').read()).hexdigest()[:6]
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
