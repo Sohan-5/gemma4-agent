@@ -164,3 +164,45 @@ defects in our own code is a catalogue rather than a general claim.
 It does not establish that the signatures are complete or that absence means safety. S1
 under-detects by construction, S3 was dead until a prediction exposed it, and all 11 runs come
 from one harness and one model.
+
+---
+
+# Second pre-registration: the locate query guard (written before the arm is run)
+
+The paper's one outstanding experiment. §3.4 shows the localiser working and not helping, because
+the agent sent our documentation's example query in 77 of 119 calls; the split says a
+self-written query is worth 63.2% hit@3 against 21.1%. The guard — a placeholder in `SKILL.md`
+and `prompts/system.md` instead of a copyable example, plus a refusal in `locate.py` when the
+query matches the documented example — has been built and unit-tested, and **never measured
+in-harness**. This records what we expect, before the run exists.
+
+**Configuration that would test it.** v21's config plus the query guard and nothing else. The
+current `submission/` carries four unmeasured changes, so an arm built from it cannot attribute
+a gain; the single-variable build is v21's tree (`acf01aa`) with only the guard applied.
+
+## Predictions
+
+| # | prediction | what would refute it |
+|---|---|---|
+| P1 | **canned-query rate falls from 77/119 to under 10%** | the model copies the placeholder instead, or invents another fixed string |
+| P2 | **in-harness file hit@3 rises from 29.5% pooled to above 45%** | queries become self-written but no better — the 63.2% was selection, not causation |
+| P3 | gold-file contact rises from 71/129, but stays inside the noise band | a move beyond ~11 points either way |
+| P4 | **resolved does not move** (10/129, ±11 points) | a real gain, which would be the paper's first |
+| P5 | the vacuous-verification class stays near 28/129 | the guard changes test selection too, which it should not |
+
+**P1 is the manipulation check and P2 is the outcome.** If P1 fails, P2 is uninterpretable and
+the arm measures nothing — the same structure as the edit-discipline null in §3.5, which is why
+it is registered first rather than reconstructed afterwards.
+
+**P4 is the honest expectation, and it is unflattering.** Better retrieval did not convert in
+the data we have: 6.6% resolved with copied queries against 5.3% with self-written. So we expect
+the guard to fix the *localiser* and not the *score*, which would make it the fourth intervention
+to move its mechanism without moving the outcome. We would rather say that now than claim the
+gain afterwards if it appears.
+
+**What each outcome gives the paper.** P1 and P2 confirmed: a measured, predicted improvement in
+retrieval quality, detectable at call level where `resolved` could never detect it — the paper's
+own methodological argument used constructively. P1 confirmed and P2 refuted: the 63.2% was
+selection bias, and §3.4's honesty note was right to flag it. P1 refuted: a 4B model copies
+whatever example it is shown, including a placeholder, which is a stronger version of the
+finding than the paper currently makes.
