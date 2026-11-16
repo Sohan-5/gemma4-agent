@@ -2487,3 +2487,42 @@ inside the packaged artifact. It differs from what v25 measured in exactly two w
 the empty-query refusal, and it drops the "TWO TO EIGHT lines" edit rule that FINDINGS 37
 showed steers edits into the worst-failing band. Both are removals of measured harm or free
 guards, but the combination has not itself been run.
+
+## 44. Pre-registered: the reproduce-and-red-gate probe (prompt ae14e9, Nov 16)
+
+Written before the run, as FINDINGS 33 requires. Section 43 showed the agent never holds a
+failing signal when it starts editing, and that ending red predicts failure perfectly across
+72 tasks. Both earlier attempts to fix behaviour by *discipline* ("make the smallest change",
+"you must SEE IT FAIL") did nothing, while the two that worked gave an exact call shape and
+named the exact outcomes (step 1's localiser call, step 6's collected-nothing strings). So
+steps 4 and 7 are rewritten in that style:
+
+* **Step 4** gives the reproduction command's exact shape and enumerates its three possible
+  outcomes with what to do for each, caps attempts at two, and says explicitly what to do when
+  reproduction fails rather than leaving the agent to loop.
+* **Step 7** makes the red gate mechanical: a named list of red markers, "YOU ARE NOT DONE",
+  five repair attempts instead of two, `get_status()` to check the budget, and an explicit list
+  of the only conditions under which `submit_patch` is allowed.
+* The budget rule now states the measured fact - the typical run stops at 11 calls with 49
+  unspent - so that stopping early, not running out, is named as the risk.
+
+**Primary measure (manipulation check): the fraction of tasks holding a failing signal before
+their first edit**, by `kaggle/audit_preedit.py`. Baseline is 0 of 129 (v25) and 4 of 129
+(v26): **4 of 258, 1.6%**.
+
+**Stop rule, fixed now.** On 8 tasks: 3 or more continues to a 129-task arm; 1 or fewer stops
+the lever and spends nothing further; exactly 2 buys one more 8-task probe and nothing more.
+
+**Secondary, reported but not deciding:** repair attempts after a red test (14 of 40 retried in
+v25), and inline reproduction rate (18 of 129 in v25).
+
+**This probe cannot measure resolve rate** and no claim will rest on its resolved count. 8
+tasks at a 10% base rate is 0 or 1 either way.
+
+**Honest prior.** The realistic ceiling here is small. Of v25's 78 right-place-wrong-patch
+tasks, 45 had every edit succeed - the model wrote what it meant and was wrong, which no
+prompt reaches. The red gate addresses the other 33 plus the 40 red-ending tasks, and the
+red-to-green transition resolved only 2 of 9 tasks where it occurred naturally. Even full
+compliance plausibly converts a few tasks, which is at or below the n=129 noise floor of about
+2 tasks on `resolved`. It is worth 0.3 h to find out whether the behaviour moves at all; it is
+not worth 3.5 h unless it does.
