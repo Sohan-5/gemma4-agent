@@ -462,5 +462,13 @@ for _sk in sorted((ROOT / 'submission' / 'skills').iterdir()):
         raise SystemExit(f'skill name {_name!r} does not match its directory {_sk.name!r}')
     print(f'skill ok: {_name}')
 
-nbf.write(nb, ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb')
+# Write BOTH copies. kaggle/push/ is what `kaggle kernels push` uploads, and for months it
+# was a hand-copied duplicate: on Nov 16 it still carried PROMPT_HASH 3a1eaf, the CRLF-buggy
+# value from two prompts ago, while kaggle/ had the current one. A build that writes one and
+# not the other is the FINDINGS 25 seam - the artifact measured is not the artifact run - so
+# the build owns both and they cannot drift.
+for _dest in (ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb',
+              ROOT / 'kaggle' / 'push' / 'gemma4-agent-dev-eval.ipynb'):
+    nbf.write(nb, _dest)
+    print('wrote', _dest.relative_to(ROOT))
 print(len(C), 'cells, 0 syntax errors')
