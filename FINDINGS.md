@@ -2408,3 +2408,82 @@ the committed file — an identifier that identifies and cannot be verified. Now
 normalised content, and `acf01aa` normalises to `c43059`, matching the run. That is the third
 defect in this one small fix: it first read the file at notebook runtime (FileNotFoundError, one
 errored kernel), then hashed unnormalised bytes.
+
+## 43. The verification loop is decorative, and the submission is three weeks stale (v25 + v26, Nov 16)
+
+Free CPU analysis of the two committed n=129 runs. Every number below is computed from
+`runs/v2{5,6}/traces` and the results CSVs by `kaggle/audit_{repair_gate,notfound,green,
+whattest,repro,preedit}.py`, and every one of them replicates across both runs.
+
+**The budget is not the constraint.** `max_tool_calls` is 60. The median task uses 11 (v25)
+and 13 (v26); the maximum over 258 tasks is 41. Resolved tasks use *fewer* calls than failures
+(median 9). Nothing is budget-bound, so wasted calls cost nothing and "try harder" is free.
+
+**The agent runs nothing before it edits.** At the moment of the first `edit_file`:
+
+| | v25 | v26 |
+|---|---|---|
+| ran nothing before editing | 125 | 121 |
+| ran something, it passed | 3 | 4 |
+| **held a failing signal** | **0** | **4** |
+
+Steps 3 and 4 of the prompt - check the tests, reproduce and SEE IT FAIL - are dead letters.
+Inline reproduction (`python3 -c`) happens in 18 of 129 tasks (v25) and 24 of 129 (v26), and
+in neither run did a single task go repro-red then repro-green. The agent reads the issue,
+reads the file, and edits.
+
+**What it does instead is a regression check.** All the testing happens after the edit, and
+the last green run is an existing test *file*: 50 of 52 such tasks in v25, 21 of 21 in v26,
+with a median of 9 tests passing. Those tests passed before the patch too. The agent confirms
+it did not break anything; it never confirms it fixed anything.
+
+**So green carries almost no information, and red is perfectly negative.**
+
+| agent's own final signal | v25 n | resolved | v26 n | resolved |
+|---|---|---|---|---|
+| ended GREEN, saw red first | 9 | 2 (22%) | 2 | 1 |
+| ended GREEN, never saw red | 52 | 10 (19%) | 21 | 2 (10%) |
+| **ended RED** | **40** | **0** | **32** | **0** |
+| no real signal | 28 | 1 | 74 | 7 |
+
+Against a 10% base rate, green is worth almost nothing. **Ending red is worth everything: 72
+tasks across the two runs ended holding a failing test, and not one of them resolved.** The
+agent submits a patch it has watched fail, with ~49 tool calls left unspent.
+
+**The repair gate splits in two.** Of the 78 v25 tasks that reached a gold file and failed,
+45 had every edit succeed - the model wrote exactly what it meant and was wrong, which is a
+capability wall no prompt reaches. The other 33 hit the edit mechanics: 49.7% of all
+`edit_file` calls fail (44.3% in v26), 91% of those are `old_string not found`, and after a
+failure the agent resends without re-reading in 52-59% of cases, recovering on the next edit
+only ~20% of the time. v25's step-5 retry rule moved re-reads from 23% to 34% and left the
+failure rate slightly *worse*. Since the budget does not bind, this costs accuracy only
+through the 2 tasks that never landed an edit at all.
+
+### 43a. The detector has to match the prompt that actually ran
+
+My first pass at step-4 compliance looked for a written `/tmp/reproduce_issue.py`, because
+`build_nb.py`'s `NO_REPRO` comment describes it that way and records it firing 93 times. It
+found **0 of 129**, which reads cleanly as "the agent ignores step 4 completely". The prompt
+had been rewritten to reproduce *inline* with `python3 -c` and to forbid scratch files; the
+comment was describing a prompt that no longer existed. The honest number is 18 of 129, not 0.
+
+This is FINDINGS 29 once more - a working component measured against the wrong input - and it
+is the fourth time a stale description of our own configuration has produced a confident wrong
+number. The rule it earns: **a compliance detector must be written against `system_as_run.md`
+for that run, never against a comment, a memory, or the working tree.**
+
+### 43b. The leaderboard has never seen any of this
+
+`submission.zip` is dated **Oct 25**. It carries the `locate.py` whose index bug returned zero
+real repository hits across 237 invocations (FINDINGS 25a) and the pre-guard prompt whose
+queries were canned 64.7% of the time. Every measured improvement since - the root resolver,
+the index fix, the canned-query guard, the collected-nothing guard - is absent from the only
+artifact that has ever been scored. Three weeks of work sat in the working tree.
+
+`submission_v25fix.zip` is built from the current `submission/`, with CRLF normalised so the
+shipped prompt hashes to the `cb9506` we track, and with the cancelled `edit-lines` skill left
+out (`agent.yaml` does not reference it; FINDINGS 32). Both locate guards were smoke-tested
+inside the packaged artifact. It differs from what v25 measured in exactly two ways: it adds
+the empty-query refusal, and it drops the "TWO TO EIGHT lines" edit rule that FINDINGS 37
+showed steers edits into the worst-failing band. Both are removals of measured harm or free
+guards, but the combination has not itself been run.
