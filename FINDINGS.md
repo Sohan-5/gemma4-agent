@@ -2526,3 +2526,69 @@ red-to-green transition resolved only 2 of 9 tasks where it occurred naturally. 
 compliance plausibly converts a few tasks, which is at or below the n=129 noise floor of about
 2 tasks on `resolved`. It is worth 0.3 h to find out whether the behaviour moves at all; it is
 not worth 3.5 h unless it does.
+
+## 45. The gate failed its own pre-registered test, and the agent reproduces in the wrong place (v27, 8-task probe, 0.3 h)
+
+Prompt `ae14e9`, verified from the run's own `submission.zip`: hash matches, both rewritten
+steps present. The result against the stop rule fixed in FINDINGS 44 before the push:
+
+**Primary measure: 0 of 8 tasks held a failing signal before their first edit.** Baseline was
+4 of 258. The stop rule said 1 or fewer stops the lever. **So the lever is stopped.** No
+129-task arm, no further spend. This is the rule doing its job, not a surprise: FINDINGS 44
+recorded a low prior in advance and that is the number being honoured.
+
+**But the probe found something the gate was not testing.** Inline reproduction compliance
+jumped sharply:
+
+| | reproduces inline | before the first edit |
+|---|---|---|
+| v25 (n=129) | 18 (14%) | 0 |
+| v26 (n=129) | 24 (19%) | 4 |
+| **v27 (n=8)** | **5 (63%)** | **0** |
+
+The raw tool sequences (`kaggle/dump_seq.py`) are unambiguous - every one of the eight runs
+`locate → read → EDIT → REPRO`:
+
+    requests_6589   locate read EDIT REPRO cmd PYTEST SUBMIT
+    rich_2725       locate locate read EDIT REPRO cmd SUBMIT
+    rich_3006       locate cmd cmd cmd cmd read read read EDIT REPRO REPRO cmd PYTEST SUBMIT
+
+**The agent adopted the command and ignored its position.** It reads step 4, and executes it
+where step 6 sits. Giving the reproduction an exact shape worked - that is the same mechanism
+that fixed the localiser call - but ordering is apparently not something this prompt can
+impose. The instruction "Before you edit anything" sits in the first five words of step 4 and
+was followed zero times out of eight.
+
+**The red gate did not get a fair test.** Only 1 of 8 tasks ended red, and it submitted
+without retrying, so the five-repair rule never fired. n=1 is uninformative; this is reported,
+not concluded.
+
+**2 of 8 resolved.** FINDINGS 44 pre-committed that no claim would rest on this, and none
+does: at a 10% base rate, 8 tasks give 0 or 1 either way, and 2 is inside that.
+
+### 45a. Two of my own scripts disagreed, and both were right
+
+`audit_preedit.py` reported that nothing ran before any edit; `audit_repro.py` reported five
+tasks reproducing. The contradiction was real and resolved only by dumping the raw sequences:
+reproduction happens, strictly after the first edit. Had I trusted either number alone I would
+have reported either "the agent still ignores step 4" or "compliance quadrupled" - the first
+understates what changed, the second would have been read as the gate working.
+
+The habit that caught it is cheap and worth keeping: when two measurements of one run
+disagree, print the raw sequence before believing either.
+
+### 45b. What this costs and what is left
+
+0.3 h for a decision that would otherwise have cost 3.5 h, which is the fourth time a probe has
+stopped an arm (FINDINGS 26, 32, 40, 45). Status of the repair gate after this:
+
+* **Retrieval** is fixed and is not the constraint (hit@3 70%, canned queries 0%).
+* **Edit mechanics** fail on ~half of calls but the budget never binds, so they cost ~2 tasks.
+* **Ordering** - reproduce before editing - is not reachable by prompt, on this evidence.
+* **The wall** is the 45 of 78 gate tasks where every edit succeeded and the patch was still
+  wrong. The model wrote what it meant and was wrong. Nothing in the prompt reaches that.
+
+The honest reading is that E4B is near its ceiling on this harness at 10-13 of 129, and that
+the remaining levers are worth less than the noise floor of about 2 tasks. The leaderboard
+submission built from three weeks of unshipped localiser fixes is a larger expected gain than
+any further prompt work, because it has never been scored at all.
