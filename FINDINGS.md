@@ -2607,3 +2607,34 @@ close to a free option. But it got no test here (1 of 8 tasks ended red, and it 
 without retrying), and FINDINGS 37 is this project's standing warning about plausible untested
 prompt rules: the edit-size rule was just as reasonable and actively steered edits into the
 worst-failing band. So it belongs in a measured arm, not in a submission on an argument.
+
+## 46. Half of our wrong patches change a line the gold patch also changes (v25 + v26, free)
+
+Measured by `kaggle/audit_nearmiss.py` against the competition's own gold patches in
+`reference/tasks.jsonl`, over every `right_place_wrong_patch` task in both n=129 runs. A task
+counts as a near miss when some `edit_file` call's `old_string` contains a source line that the
+gold patch also removes or adds.
+
+| | right_place_wrong_patch | touched a gold-changed line | edited elsewhere in the file |
+|---|---|---|---|
+| v25 | 78 | **40 (51.3%)** | 38 (48.7%) |
+| v26 | 73 | **36 (49.3%)** | 37 (50.7%) |
+
+**So in about 40 tasks per run the agent is standing on the exact line that needs to change and
+writes the wrong replacement.** Localisation - file, then function, then line - is done. What
+fails is the content of the fix.
+
+This is the first measurement that gives lever 2 a defined target. FINDINGS 43 established that
+45 of 78 gate tasks had every edit succeed, i.e. the model wrote what it meant and was wrong;
+this says half of those misses are at the right line. A repair intervention that converted even
+a quarter of the 40 would roughly double a resolve rate that has sat at 10-13 for every run.
+
+**It also reframes what an adapter should be trained on.** Attempts one and two distilled whole
+agent trajectories and failed on procedure: the corpus's own loop (`## Phase` in 89% of records)
+overwrote our seven-step prompt, and that would still be true with the tokenizer bug fixed.
+Procedure is not what we are short of. Our procedure reaches the right line half the time, and
+the budget never binds. What we are short of is **the replacement text**, which is a single-turn
+problem - issue plus file region in, edit out - with no agent loop in it to overwrite ours.
+
+Recorded as a measurement, not a decision: no GPU hours are committed here, and the pending
+leaderboard score should land first.
