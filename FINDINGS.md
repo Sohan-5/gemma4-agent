@@ -2638,3 +2638,63 @@ problem - issue plus file region in, edit out - with no agent loop in it to over
 
 Recorded as a measurement, not a decision: no GPU hours are committed here, and the pending
 leaderboard score should land first.
+
+## 47. Gate 2 passes, and the 89% figure was an artefact of reading the first 300 lines
+
+`kaggle/gate_procedure.py` over **all 2,725 windows** of the built corpus, on CPU, no quota.
+
+FINDINGS 40 reported `## Phase` in "267 of the first 300 training records (89%)" and concluded
+the corpus was teaching a different agent loop. Measured over the whole file:
+
+| | share of supervised turns |
+|---|---|
+| `## Phase` heading | **21.4%** (584) |
+| "Let me / I will" narration | 33.0% (900) |
+| numbered step heading (`### 1.2`) | 10.9% (296) |
+| "Problem Analysis" heading | 7.8% (212) |
+| **any procedure marker** | **49.5%** (1,348) |
+| **no prose at all, pure tool call** | **17.2%** (470) |
+
+**The first 300 lines were not representative: the corpus-wide `## Phase` rate is 21.4%, not
+89%.** The file is grouped by source trajectory, so the head of it is a handful of agents with
+one habit. That is the fourth stale or unrepresentative description of our own data to produce
+a confident wrong number (FINDINGS 36, 43a, 45a), and the same correction applies: measure the
+whole artefact, never its first page.
+
+Prose is **29.6%** of supervised characters; median prose per turn is 105 characters, matching
+FINDINGS 31's independent figure over the same set.
+
+**So the corpus is usable, and the verdict in FINDINGS 40 was too harsh.** Half the supervised
+turns still narrate someone else's loop, but that is a filtering problem, not a reason to
+abandon the data.
+
+### 47a. Masking beats filtering, and it makes the defect structurally impossible
+
+Filtering to procedure-free windows costs most of the corpus: 1,083 windows survive "no marker
+and prose under 200 chars", and 470 are pure tool call.
+
+The better move is to **supervise only the tool-call tokens and mask the prose out entirely.**
+Then it does not matter how much narration a window carries - none of it contributes a
+gradient - and defect 3 cannot occur by construction rather than by filtering. The machinery is
+already built and already CPU-validated: `kaggle/build_mask_nb.py` finds assistant spans using
+the template's own `<|turn>model` markers, because Gemma 4's chat template is not
+prefix-compositional. Narrowing those spans to the tool-call region is a small extension of
+logic that exists and has been tested.
+
+**Costs, at the measured 389 tok/s on a single L4:**
+
+| target windows | windows | tokens | train hours |
+|---|---|---|---|
+| `edit_file` only | 837 | 8.75M | 6.25 |
+| `edit_file`, subsampled | ~400 | ~4.2M | ~3.0 |
+| pure-tool-call windows | 470 | 4.80M | 3.4 |
+
+**One risk to name before anyone builds this.** The obvious way to make a repair adapter cheap
+is to shrink each example to issue-plus-file-region, which would cut ~10.5k tokens per window
+to ~3k and the bill to under 2 h. That reintroduces the mismatch that destroyed run v3: trained
+on a context length that cannot occur at serving time. At inference the agent carries history
+up to the 14,336 compaction threshold, which is roughly what these windows already are. So the
+windows stay as they are and the saving comes from subsampling, not from truncation.
+
+Gate 1 - the tool-call delimiter round-trip - is still outstanding and remains the hard gate.
+It needs the tokenizer, so it runs as a CPU kernel.
