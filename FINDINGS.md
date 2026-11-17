@@ -2858,3 +2858,61 @@ configs are evidence that someone tuned these numbers deliberately. But those nu
 tuned for a 31B, a four-minute-per-task budget and 28 tool calls; nothing says a 4B model uses
 a larger thinking budget well, and FINDINGS 40 is the standing reminder that more generation
 from this model has previously meant more narration and fewer tool calls.
+
+## 51. The generation budget is not the constraint: 4x the thinking budget produced no more thinking (v28, 8 tasks, 0.3 h)
+
+`GEN_BUDGET='wide'` at prompt `cb9506`. The config reached the run - `runs/v28/sampling_as_run.yaml`,
+pulled from the run's own `submission.zip`, carries `max_output_tokens: 8192` and
+`thinking_budget: 4096` against the baseline 4,096 / 1,024.
+
+**The manipulation check fails, paired on the same 8 tasks** (`kaggle/audit_gen_paired.py`):
+
+| run | budget | prompt | total completion tokens | median |
+|---|---|---|---|---|
+| v25 | base | cb9506-era | 52,831 | 6,800 |
+| v26 | base | c43059 | 43,123 | 4,441 |
+| v27 | base | ae14e9 | 36,479 | 3,968 |
+| **v28** | **wide (4x/2x)** | cb9506 | **31,998** | **3,096** |
+
+Generation did not rise. It was lower in 6 of the 8 tasks than the same tasks at base budget,
+mean tool calls fell from 11.2 to 10.0, and resolved was 2 of 8 in both. **The model does not
+use more thinking when it is allowed more.** The budget was never binding, so by the stop rule
+fixed in FINDINGS 50 there is no 129-task arm here and the lever is closed.
+
+**What cannot be claimed.** Three runs at the *same* base budget on these same 8 tasks span
+52,831 to 36,479 - a 45% spread - so v28's 31,998 sits inside the run-to-run variation. The
+honest statement is **no detectable increase**, not a decrease. This is the FINDINGS 42 lesson
+in a new place: the noise floor has to be measured per metric before a difference in it means
+anything.
+
+### 51a. My own pre-registration used the wrong comparator
+
+FINDINGS 50 fixed the stop rule as "median completion tokens staying inside the 5,600-5,900
+band the baselines occupy". That band came from two **n=129** runs, and this probe is **n=8**
+on a fixed subset which generates less regardless of the arm - v27, at base budget, already sat
+at 3,968. Read literally, my own rule would have called a base-budget run a failed
+manipulation.
+
+The rule should have been paired from the start: the same 8 tasks, this arm against a
+base-budget run. The conclusion survives because it is the stronger direction - tokens did not
+rise - but the stop rule as written was not a valid test, and a pre-registration that is wrong
+is worth only what the metric behind it is worth. **An 8-task probe's comparator must be the
+same 8 tasks, never a full-set statistic.**
+
+### 51b. Levers closed, and what that leaves
+
+Five interventions have now been measured and closed, four of them by probes costing 0.3 h each:
+
+| lever | verdict | cost to find out |
+|---|---|---|
+| retrieval / `locate` | fixed and **not** the constraint (hit@3 70%, canned 0%) | 3.5 h + free CPU |
+| `edit_lines` tool swap | 0 of 31 calls wrote (FINDINGS 32) | 0.3 h |
+| LoRA, two attempts | unusable; cause now **unknown** (FINDINGS 48) | 11.08 h |
+| reproduce-before-edit gate | 0 of 8 complied (FINDINGS 45) | 0.3 h |
+| **generation budget** | **not binding; no more thinking** | **0.3 h** |
+
+What remains unexamined is narrow and honest: the **repair content** itself, where FINDINGS 46
+puts ~40 tasks per run on a gold-changed line with the wrong replacement. Every scaffolding
+lever around that gate is now measured inert. That is either the model's ceiling on this
+harness - which the 0.06 public score is consistent with - or it needs the weights to change,
+which returns to lever 2 and to the token-id probe that decides whether lever 2 is startable.
