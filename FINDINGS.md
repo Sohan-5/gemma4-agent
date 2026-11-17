@@ -2762,3 +2762,58 @@ No GPU hour should go to attempt three until that probe either finds the cause o
 out. Gate 1 and gate 2 have now both paid for themselves without touching the quota, and the
 standing lesson from 11.08 GPU-hours is unchanged and reinforced: **final loss is not evidence
 that an adapter works, and neither is output that looks right in a decoded trace.**
+
+## 49. The main leaderboard is a 31B board, and our 0.06 was never comparable to it (Nov 17)
+
+Read the three most-voted public notebooks for this competition (`flexonafft` 717 votes,
+`verracodeguacas` 247, `romanrozen` 261). **All three submit
+`gemma-4-31b-it-qat-w4a16-ct`. None uses E4B or E2B.**
+
+That reframes section 48's gloom. The public board's median of 0.15 and its cluster at
+0.17-0.24 are 31B scores, and the two highest-voted notebooks ship *byte-identical* budgets -
+28 tool calls, 8 minutes, 240 s command timeout, 8192 output tokens, 4096 thinking budget,
+all nine tools declared - which is why two thousand teams land on three values. Our 0.06 is an
+**E4B** score and the comparison that made it look like rank 5081 is not a like-for-like one.
+The prize we target is the best E2B/E4B submission, and nothing on the public board tells us
+who else is in that pool. The last figure we have for it is 0.06, from Oct 20-21.
+
+So: **not evidence that our agent is worse than the public baseline. Not evidence that it is
+competitive either.** It is one measured point on a different scale.
+
+**The config deltas, since the public 31B configs are well replicated:**
+
+| setting | public (31B) | ours (E4B) | worth anything to us? |
+|---|---|---|---|
+| `timeout_seconds` | 240 | 90 | **no - tested and rejected below** |
+| `max_tool_calls` | 28 | 60 | no; FINDINGS 43 shows budget never binds |
+| `max_time_minutes` | 8 | 6 | marginal; we use ~4 h of the 12 h total |
+| `max_output_tokens` | 8192 | 4096 | **untested by us** |
+| `thinking_budget` | 4096 | 1024 | **untested by us** |
+| skills | none | `locate` | ours is measured to work (hit@3 70%) |
+
+**The timeout hypothesis, tested on our own traces and rejected.** The 90 s cap looked like a
+likely cause of lost test signal, so `kaggle/audit_timeouts.py` split every vacuous test run
+by cause:
+
+| run | collected nothing | timed out | tasks losing a run to the timeout |
+|---|---|---|---|
+| v21 | 32 | 4 | 3 |
+| v25 | 19 | **0** | 0 |
+| v26 | 37 | 2 | 2 |
+
+Raising `timeout_seconds` could reach at most two or three tasks, and only if they were
+otherwise winnable. **It is not a lever**, and the vacuous runs are almost entirely "collected
+nothing", which the v25 guard already halved from 37 to 19. Recorded because it was a plausible
+hypothesis that cost nothing to kill and would otherwise have ridden along in a config arm as
+an unexamined change.
+
+**What survives is the generation budget.** We have never varied it. We run a quarter of the
+public configs' thinking budget (1,024 against 4,096) and half the output tokens. That is the
+only untested config difference, and it is the only lever with a mechanism pointing at our
+measured wall: FINDINGS 46 shows the agent standing on a gold-changed line in ~40 tasks per run
+and writing the wrong replacement. Fix *content* is exactly what more reasoning budget might
+move, and nothing else we have tried addresses it.
+
+**Budget headroom is real and unspent.** 120 tasks at our measured mean take about 4 h of the
+competition's 12 h, so a larger per-task allowance is affordable; the 12 h total is not the
+binding constraint we assumed when `max_time_minutes` was set to 6.
