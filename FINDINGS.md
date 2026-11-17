@@ -2698,3 +2698,67 @@ windows stay as they are and the saving comes from subsampling, not from truncat
 
 Gate 1 - the tool-call delimiter round-trip - is still outstanding and remains the hard gate.
 It needs the tokenizer, so it runs as a CPU kernel.
+
+## 48. Gate 1 passes, and it retracts FINDINGS 40's mechanism: the delimiters were never wrong
+
+Four CPU kernel versions, no GPU quota. The gate was built to confirm the tokenizer bug that
+FINDINGS 40 blamed for attempt two. It did the opposite.
+
+**What vLLM's `gemma4` parser actually specifies.** Our notebook serves with
+`tool_call_parser='gemma4'` (`build_nb.py:317`), which selects
+`vllm/tool_parsers/gemma4_tool_parser.py`. Its own docstring:
+
+    Gemma4 uses a custom serialization format (not JSON) for tool calls::
+        <|tool_call>call:func_name{key:<|"|>value<|"|>,num:42}<tool_call|>
+    Strings are delimited by ``<|"|>`` (token 52), keys are unquoted
+
+So `<|tool_call>` and `<tool_call|>` are the **real** delimiters, asymmetric by design, token
+ids 48 and 49. Both are single special tokens, both round-trip byte-identically, and the chat
+template emits exactly the pair the parser expects - no missing delimiter, no extra one.
+
+**FINDINGS 40 is therefore wrong on both halves.** It read v12's output -
+
+    <|tool_call>call:read_file{filepath:<|"|>/workspace/README.md<|"|>}<tool_call|>
+
+\- and concluded "the arguments are correct, the delimiters are mangled: `<|tool_call>` is
+missing a pipe". That is backwards twice over: the delimiters are right, and the `<|"|>`
+argument form is right too. **v12's tool calls were in the correct format.** I assumed the
+delimiters ought to be symmetric and read a real format as a corruption.
+
+**A second wrong mechanism, caught before it was recorded.** Gate 1b rendered a raw
+`train.jsonl` record and got JSON arguments - `call:run_command{{"command": "..."}}` - because
+the stored dataset keeps `arguments` as an OpenAI-style string. That looked like the defect.
+It is not: `convert_trajectories.dictify_args` converts to dicts **at render time**, and both
+`build_train_nb.py` and `build_mask_nb.py` call it, the latter asserting `'{{"' not in probe`.
+It landed in `8f9271d` on **Oct 29**, before either adapter was trained. Gate 1b was measuring
+my own gate notebook's rendering, not the training pipeline's. The dates are what stopped it.
+
+**So, honestly: there is now no identified defect behind attempt two's failure.**
+
+| claim in FINDINGS 40 | status after gate 1 |
+|---|---|
+| delimiters mangled, parser cannot see them | **retracted** - they are correct |
+| argument syntax correct | correct, and also correct in training since Oct 29 |
+| corpus is 89% procedure | **retracted** - 21.4% (FINDINGS 47) |
+| 0.1 tool calls/task, 0/8 patches | stands; this was measured |
+
+Attempt two's behaviour is real and its cause is unknown. **That is a worse position than
+believing we had found the bug, and a much better one than starting attempt three on a fix for
+a bug that does not exist** - which is exactly what the two free gates were for.
+
+### 48a. What attempt three must do instead, and the cheap way to get the answer
+
+Retraining now would cost ~6 GPU-hours to reproduce an unexplained failure. The adapters still
+exist (`adapters/random_v12`, sha `b81116a35e567bb2`), so the unknown can be attacked for
+**0.3 h instead of 6**: attach the existing v12 adapter and log the raw generated text together
+with its **token ids**, rather than the decoded string.
+
+That distinction is the whole point. A model that emits the delimiter as its special token (48)
+and one that emits the same characters as ordinary text tokens decode to identical strings, so
+every trace we have is blind to the difference. The token ids would separate them, and that is
+the one hypothesis consistent with correct-looking output that the harness did not act on.
+
+No GPU hour should go to attempt three until that probe either finds the cause or rules this
+out. Gate 1 and gate 2 have now both paid for themselves without touching the quota, and the
+standing lesson from 11.08 GPU-hours is unchanged and reinforced: **final loss is not evidence
+that an adapter works, and neither is output that looks right in a decoded trace.**
