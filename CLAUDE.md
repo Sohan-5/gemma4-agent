@@ -81,7 +81,17 @@ Primary target: the small-model prize. Secondary: a paper-track paper built from
 - Main-track prizes are $37k, $18k and $10k for places 1 to 3; the small-model prize is a bonus on top.
 - Paper: a Kaggle Writeup of at most 3,000 words with title, subtitle, abstract, introduction, methods and experiments, and related work. A public notebook is optional but strongly helps Verifiability. The work must be unpublished, and the track is non-archival.
 - Plan to submit the paper on Nov 11. 11:59 PM UTC on Nov 12 is 3:59 PM Pacific.
-- Leaderboards as of Oct 20–21: main top 0.24; small-model top 0.06 (about 3–4 tasks solved).
+- **Leaderboard as of Nov 17 (measured, 5,998 teams):** top 0.29; 14 teams at 0.24; **median 0.15**.
+  Distribution is dense through the middle - 0.20 x539, 0.18 x1147, 0.17 x1084, 0.15 x850 - which
+  looks like a widely shared public solution rather than 2,000 independent agents. Our first
+  scored submission (ref 58465480, prompt cb9506) is **0.06, about rank 5081 of 5998.**
+  The Oct 20-21 figures this line used to carry (main top 0.24, small-model top 0.06) are stale:
+  0.06 was the small-model *top* then and is far below the main median now.
+  Caveat that matters for our actual target: the board does not show which base model a team used,
+  so our standing for the **small-model prize** (E2B/E4B only) is unknown from this data.
+  Public notebooks worth reading before any further spend: `flexonafft/gemma-4-budget-aware-coding-agent-v2`
+  (717 votes), `verracodeguacas/gemma-4-agent-budget-fit-single-agent` (247),
+  `romanrozen/gemma-eda-baseline-for-a-start-lb-top-1` (261).
 
 ## About the user
 
