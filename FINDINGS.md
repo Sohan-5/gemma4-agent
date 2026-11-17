@@ -2817,3 +2817,44 @@ move, and nothing else we have tried addresses it.
 **Budget headroom is real and unspent.** 120 tasks at our measured mean take about 4 h of the
 competition's 12 h, so a larger per-task allowance is affordable; the 12 h total is not the
 binding constraint we assumed when `max_time_minutes` was set to 6.
+
+## 50. Pre-registered: the generation-budget arm (GEN_BUDGET=wide, Nov 17)
+
+Written before the push. FINDINGS 49 found that the only config difference from the
+well-replicated public 31B notebooks we have never varied is the generation budget:
+`thinking_budget` 1,024 against their 4,096, `max_output_tokens` 4,096 against their 8,192.
+It is also the only remaining lever whose mechanism points at the wall FINDINGS 46 measured -
+the agent standing on a gold-changed line in ~40 tasks per run and writing the wrong
+replacement. Fix *content* is what reasoning budget could plausibly move; retrieval, budget
+and edit mechanics are all measured not to be the constraint.
+
+`GEN_BUDGET = 'wide'` rewrites `configs/sampling.yaml` in the notebook with a counted assert,
+the same shape as the existing prompt arms, and `RUN_NAME` carries `_gw` so this cannot share a
+results directory with a base-budget run (FINDINGS 41).
+
+**Manipulation check, with the baseline fixed now** (`kaggle/audit_gen.py`):
+
+| run | completion tokens/task, median | mean | steps/task, median |
+|---|---|---|---|
+| v25 (n=129) | 5,653 | 6,707 | 18 |
+| v26 (n=129) | 5,769 | 6,248 | 19 |
+| v27 (n=8) | 3,968 | 4,560 | 16 |
+
+So the two full baselines agree closely at ~5,700 median completion tokens. **The arm has taken
+only if median completion tokens per task rise clearly above ~5,700.** If they do not move, the
+larger budget never bound and the outcome is not a measurement of more reasoning - it is a
+measurement of nothing, which is the FINDINGS 23 trap.
+
+**Stop rule, fixed now.** On 8 tasks: if median completion tokens stay inside the 5,600-5,900
+band the baselines occupy, the budget is not the active constraint and the 129-task arm is not
+worth 3.5 h. If they rise, proceed, and judge the outcome only at n=129.
+
+**No claim will rest on this probe's resolved count.** 8 tasks at a ~10% base rate gives 0 or 1
+either way, and v27 already showed 2 of 8 from noise alone.
+
+**Honest prior: better than the last three levers, still modest.** This is the first lever
+aimed squarely at fix content rather than at procedure, retrieval or mechanics, and the public
+configs are evidence that someone tuned these numbers deliberately. But those numbers were
+tuned for a 31B, a four-minute-per-task budget and 28 tool calls; nothing says a 4B model uses
+a larger thinking budget well, and FINDINGS 40 is the standing reminder that more generation
+from this model has previously meant more narration and fewer tool calls.
