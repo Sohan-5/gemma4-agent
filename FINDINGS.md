@@ -2916,3 +2916,51 @@ puts ~40 tasks per run on a gold-changed line with the wrong replacement. Every 
 lever around that gate is now measured inert. That is either the model's ceiling on this
 harness - which the 0.06 public score is consistent with - or it needs the weights to change,
 which returns to lever 2 and to the token-id probe that decides whether lever 2 is startable.
+
+## 52. The near miss is not near. 85% of failed patches contain none of gold's added lines
+
+FINDINGS 46 measured that about half of wrong patches touch a line the gold patch also
+changes, and I summarised that as "the agent is on the exact right line writing the wrong
+replacement". The first half is a measurement. The second half is a reading I added on top
+of it, and it carries an implication - that the gap is small - which FINDINGS 46 never
+tested. Two free CPU audits now test it, on both n=129 runs.
+
+`kaggle/audit_repaircontent.py` asks, for every failed task, whether any line the agent
+writes matches a line the gold patch adds. `kaggle/audit_coverage.py` asks how much of the
+gold patch the agent covers. Both compare against gold's *genuinely new* lines: added minus
+removed, because a rewritten hunk lists untouched context as `+` lines and matching those
+scores a hit for copying the surroundings.
+
+That correction mattered. The first version of `audit_repaircontent.py` did not make it and
+reported 14-16% "exact" repairs. Nearly all were context lines - `for key in
+received_body.keys():`, `import os` - carried along inside a block the agent and the gold
+patch both rewrote. Filtering to genuinely new content on both sides halved it. A content
+comparison that counts context is a seam failure in the detector, not a result.
+
+Coverage of gold's added lines, failed tasks only:
+
+| coverage | v25 | v26 |
+|---|---|---|
+| 0% - none of what gold adds | 95 (85.6%) | 97 (85.1%) |
+| 1-49% | 11 (9.9%) | 11 (9.6%) |
+| 50-99% | 2 (1.8%) | 3 (2.6%) |
+| 100%, still failed | 3 (2.7%) | 3 (2.6%) |
+
+Median gold patch: 6 added lines. And the line-level view agrees - of the ~33 near misses
+per run, roughly 6-10 write a line gold also adds, 5-7 land within 0.80 similarity, and
+17-20 are further away than that.
+
+So the two explanations for a failing near miss separate cleanly. **Incomplete patch is not
+the story**: only 3 tasks per run write all of gold's added lines and still fail, and only
+13-14 write any of it. The story is that the replacement content is wrong, and mostly not
+slightly wrong.
+
+This weakens the repair-adapter plan rather than killing it. "On the right line, one token
+off" would be an ideal supervision target, and that is not what the data shows; the right
+line with substantially different content is a harder target, and the honest prior on a
+~6 GPU-hour retrain closing it is low. What the measurement cannot say is whether supervision
+would move the content, only that the starting distance is larger than FINDINGS 46 implied.
+
+The procedural point is the one worth keeping. FINDINGS 46 was correct and I overread it in
+the same sentence that reported it. A statistic and the mechanism it suggests are different
+claims, and the second one needs its own measurement before it steers GPU hours.

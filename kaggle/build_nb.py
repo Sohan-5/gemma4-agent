@@ -68,7 +68,7 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
-GEN_BUDGET = 'wide'      # 'base' = thinking_budget 1024, max_output_tokens 4096 - what every
+GEN_BUDGET = 'base'      # 'base' = thinking_budget 1024, max_output_tokens 4096 - what every
                          # run from v3 to v27 used. 'wide' = 4096 / 8192, the values the two
                          # most-voted public 31B notebooks ship (FINDINGS 49). This is the only
                          # config difference from them we have never varied, and the only lever
