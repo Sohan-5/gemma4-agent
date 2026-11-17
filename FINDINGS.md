@@ -2592,3 +2592,18 @@ The honest reading is that E4B is near its ceiling on this harness at 10-13 of 1
 the remaining levers are worth less than the noise floor of about 2 tasks. The leaderboard
 submission built from three weeks of unshipped localiser fixes is a larger expected gain than
 any further prompt work, because it has never been scored at all.
+
+### 45c. Reverted to cb9506, and why the red gate is not being shipped on a hunch
+
+With the lever stopped, `submission/prompts/system.md` is reverted to `cb9506` so that the
+working tree, `submission.zip` and the push notebook all carry the same prompt. All three now
+hash to `cb9506`; `ae14e9` survives only in `runs/v27/system_as_run.md`. The Oct 25 staleness
+and the `3a1eaf` notebook both came from letting these drift, so they are now checked together.
+
+The step-7 red gate is the one change worth revisiting, and deliberately not shipped yet.
+There is a real argument for it: tasks that end red resolved 0 of 72, so they are already lost,
+and the budget never binds - a rule that makes the agent keep working on a failing patch is
+close to a free option. But it got no test here (1 of 8 tasks ended red, and it submitted
+without retrying), and FINDINGS 37 is this project's standing warning about plausible untested
+prompt rules: the edit-size rule was just as reasonable and actively steered edits into the
+worst-failing band. So it belongs in a measured arm, not in a submission on an argument.
