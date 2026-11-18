@@ -2964,3 +2964,52 @@ would move the content, only that the starting distance is larger than FINDINGS 
 The procedural point is the one worth keeping. FINDINGS 46 was correct and I overread it in
 the same sentence that reported it. A statistic and the mechanism it suggests are different
 claims, and the second one needs its own measurement before it steers GPU hours.
+
+## 53. Half of all edit_file calls are rejected, and the agent cannot recover from the file it broke
+
+Found by chasing a single oddity. `rich_4077` resolved in v25 and failed in v26 with the same
+395-character patch, which looked like harness nondeterminism. It was not. In v26 the agent
+made one edit that applied cleanly and left an `IndentationError` on the line it touched;
+from then on every further edit came back "old_string not found", because the file no longer
+matched the context it was reasoning from. It spent the rest of its budget fighting a file it
+had broken, then submitted anyway. The model had found the right file, the right method and
+the right fix.
+
+`kaggle/audit_editfail.py` counts the outcome of every `edit_file` call in both n=129 runs.
+
+| outcome | v25 | v26 |
+|---|---|---|
+| applied | 207 (46.1%), 121 tasks | 220 (50.8%), 121 tasks |
+| `old_string` not found | 196 (43.7%), **53 tasks** | 148 (34.2%), **43 tasks** |
+| ambiguous, >1 occurrence | 26 (5.8%), 12 tasks | 39 (9.0%), 16 tasks |
+| malformed call, `old_string` absent | 19 (4.2%), 9 tasks | 21 (4.8%), 11 tasks |
+
+**About half of every edit the agent attempts is rejected.** Three things follow.
+
+The not-found failures are *concentrated*, not spread: 196 rejections across 53 tasks, about
+3.7 per affected task. This is a retry loop, not occasional bad luck. And it is not a matching
+problem we can soften - the harness `edit_file` already runs a three-tier matcher (exact,
+then whitespace-flexible, then regex over code delimiters). When all three miss, the string
+the agent is asking for is genuinely not in the file. It is reasoning from stale or imagined
+context and retrying it.
+
+Tasks with two or more rejections resolve at 3/51 (v25) and 1/47 (v26), against roughly 12%
+overall. Suggestive, and confounded: a hard task invites more flailing, so the flailing need
+not be the cause.
+
+A syntax error naming a file our own edit applied to appears in 5 tasks (v25) and 11 (v26),
+none resolved. I report this weakly on purpose. The first version of the detector matched any
+syntax error anywhere in the output and found 13 and 18 - a test run prints tracebacks from
+files we never touched. Requiring the message to name a file we actually edited roughly
+halved it. And 0 resolved out of 16 is what a ~12% base rate would produce about 2% of the
+time by chance alone, so it is a hint, not a result.
+
+The malformed calls are the cleanest waste: 40 calls across both runs where the model emits
+`edit_file` with no `old_string` at all. Nothing about the task is hard there.
+
+This is the first lever since the retrieval fix that is not about the weights. Unlike the five
+closed ones it has a mechanism that is visible in the traces rather than inferred, and the
+candidate intervention is a prompt rule - after a rejected edit, re-read the region before
+retrying, and never resend an `old_string` that was already rejected. Per the standing habit
+it gets an 8-task probe with a manipulation check first: if the rule does not reduce repeated
+identical `old_string` retries, any score difference is noise and the lever closes.
