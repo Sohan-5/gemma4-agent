@@ -3119,3 +3119,62 @@ is fighting a file its own edit broke (FINDINGS 53).
 Seven levers are now closed: retrieval, `edit_lines`, LoRA twice, the reproduce gate, the
 generation budget, and the edit-retry rule. Six of the seven cost under half a GPU-hour each
 to close. What remains is the weights.
+
+## 56. The delimiter hypothesis is dead, and the two adapter failures collapse into one cause
+
+`sohanw23/gemma4-tokprobe` version 2, one L4, ~8 minutes, TP=1 and `enforce_eager` after the
+FINDINGS 54 post-mortem. The pre-registered question was whether `random_v12` emits the
+tool-call delimiter as its special token id or as ordinary characters.
+
+| | token 48 present | characters `<\|tool_call>` present |
+|---|---|---|
+| base model (control) | 2/2 | 0/2 |
+| `random_v12` adapter | 2/2 | 0/2 |
+
+**Both emit token 48, neither emits the characters.** By the pre-registration this is
+"HYPOTHESIS DEAD", and it is the second mechanism from FINDINGS 40 to fall - FINDINGS 48
+retracted the "mangled delimiters" claim, and this retires the tokenized-as-text variant of it
+as well. The adapter's rendered call is well formed:
+
+```
+call:run_command{command:cd /workspace && python -m pytest --version}
+```
+
+followed by token 49, the correct close.
+
+**A new hypothesis from the probe output, and it is also dead.** The adapter's generation
+continued past the close token into `## Phase 2. RUNNING: Setting up and Running Tests`, where
+the base model emitted token 50 and stopped. Trailing narration after a closed call is a
+plausible reason a parser would reject it, so I checked it against v24's traces rather than
+recording it. Of the 56 agent turns in `runs/v24`, exactly **2** contain the close delimiter as
+text, and **both end at it** - nothing follows. The trailing-prose mechanism is not what
+happened in the run.
+
+What that check did establish is sharper than the hypothesis it killed. In **54 of 56 turns the
+adapter emits no tool call at all** - not a malformed one, not one in the wrong syntax. And 48
+of those 56 turns contain `## Phase` scaffolding. It writes a plan and does not act.
+
+So FINDINGS 40's "two unrelated reasons" collapses to **one cause across both adapters**, the
+narration style of the training corpus (FINDINGS 40: `## Phase` is 21.4% of it):
+
+| | prose chars/turn | tool calls/task | patch |
+|---|---|---|---|
+| `density_v11` (v23) | 1,200 | 5.8 | 0/8 |
+| `random_v12` (v24) | 278 | 0.1 | 0/8 |
+| no adapter (v21) | 637 | 8.4 | 8/8 |
+
+v11 narrates at length and acts a little; v12 narrates briefly and barely acts at all. Both
+learned to produce the corpus's prose rather than its actions. Uniform sampling fixed the
+volume (FINDINGS 40, correctly predicted in advance) without touching what was being learned.
+
+The probe also shows the behaviour is context-dependent, which matters for any retrain: given a
+2,677-character system prompt and a two-message conversation, `random_v12` emits a correct tool
+call as its first act. It is inside the full harness context that it narrates instead. So a
+diagnostic on short prompts cannot certify an adapter for this harness, and the only honest test
+of a fix is an in-harness probe.
+
+Lever 2 therefore has an identified cause for the first time, and the fix is the one already
+planned: supervise on tool-call tokens only, so the `## Phase` narration carries no loss.
+Before any GPU hour, that gets a free CPU check - build the masked set and confirm the rendered
+targets contain calls and no narration - and then the in-harness 8-task probe with the
+manipulation check being tool calls per task, not resolve rate.
