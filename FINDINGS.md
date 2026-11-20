@@ -3071,3 +3071,51 @@ notebook print `torch.cuda.device_count()` as its first GPU act, which the fixed
 does. And **a status poll is not a progress poll**: a GPU kernel that has not finished at a
 few times its estimate should be presumed failed rather than slow, because the evidence that
 would distinguish them is withheld until it stops.
+
+## 55. The edit-retry rule was already in the prompt, and is ignored 42% of the time
+
+FINDINGS 53 proposed a prompt rule for the 50% edit rejection rate: after a rejected edit,
+re-read the region before retrying, and never resend a rejected `old_string`. Checking
+`system_as_run.md` for the two runs before writing anything - FINDINGS 43a's rule, that a
+compliance detector is written against the prompt that actually ran - shows **the rule was
+already there in both**. v25: "If an edit fails, do not resend the same `old_string`: re-read
+the lines, then read the error. ... 'occurs N times' means it is not unique, so make it LONGER".
+v26: "do not resend the same `old_string`: re-read the lines and use a shorter one."
+
+So the rejection rate was measured with the instruction in place, and the lever is not to add
+it. `kaggle/audit_editobey.py` asks whether the agent obeys it.
+
+What the agent does with its next call after a rejected edit:
+
+| next call | v25 | v26 |
+|---|---|---|
+| `edit_file` again | 126 (52.1%) | 130 (61.0%) |
+| `read_file` - obeys the rule | 81 (33.5%) | 49 (23.0%) |
+| `run_command` | 25 (10.3%) | 21 (9.9%) |
+| `submit_patch` - gives up | 8 (3.3%) | 12 (5.6%) |
+
+And the explicitly forbidden move, resending a byte-identical `old_string` that was already
+rejected: **101 of 242 rejections (42%) across 47 tasks** in v25, **92 of 213 (43%) across 36
+tasks** in v26.
+
+This is the third independent instruction-following gate to fail by the same mechanism.
+FINDINGS 43: the agent runs nothing before its first edit, 125/129 and 121/129, with the
+prompt telling it to reproduce first. FINDINGS 45: the mechanical reproduce-before-edit gate,
+0 of 8. Now: re-read before retrying, obeyed under a third of the time. **A behavioural rule
+written into E4B's system prompt does not reliably become behaviour**, and the two wordings
+here differ - v25's longer version got 33.5% compliance against v26's 23.0% - so sharpening
+the words is a few points, not a fix.
+
+The lever closes, and it closes before any GPU time, because the only mechanism available is
+the one measured ineffective three times. The harness owns `edit_file`; we cannot wrap it, and
+anything we offer through `run_skill_script` has to be *chosen*, which is the same compliance
+problem one level out. The `edit_lines` skill already tested that and wrote on 0 of 31 calls.
+
+What keeps this from being a large loss is FINDINGS 43's budget result: the median task uses
+11 of 60 tool calls, so ~190 wasted calls per run cost little directly. The damage is the
+3-6% of rejections where the agent answers a failed edit by submitting, and the tasks where it
+is fighting a file its own edit broke (FINDINGS 53).
+
+Seven levers are now closed: retrieval, `edit_lines`, LoRA twice, the reproduce gate, the
+generation budget, and the edit-retry rule. Six of the seven cost under half a GPU-hour each
+to close. What remains is the weights.
