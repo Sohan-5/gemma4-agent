@@ -142,10 +142,23 @@ code(r"""from vllm import LLM, SamplingParams
 from vllm.lora.request import LoRARequest
 import torch
 
+# Version 1 of this probe died at 8m09s with a CUDA OOM of 20 MiB during cudagraph capture,
+# then reported status RUNNING for three more hours. Two causes, both mine:
+#
+#   tensor_parallel_size=torch.cuda.device_count() -> the kernel was given FOUR L4s, so this
+#   set TP=4 for a 4B model that loads in 3.63 GiB on one. It wasted three GPUs and, because
+#   L4x4 bills double, roughly doubled the cost of every minute it ran.
+#
+#   gpu_memory_utilization=0.90 with cudagraph capture on top -> 14.99 GiB of KV cache was
+#   claimed first, then capture wanted 4.51 GiB more and the allocator had nothing left.
+#
+# TP=1 because one L4 is ample. enforce_eager skips capture entirely: this probe generates a
+# few hundred tokens twice, so graph capture buys nothing and was the whole failure.
+print('CUDA devices visible:', torch.cuda.device_count(), '- using 1')
 llm = LLM(model=MODEL_PATH, max_model_len=8192, enable_lora=True, max_lora_rank=64,
           dtype='bfloat16' if torch.cuda.is_bf16_supported() else 'auto',
-          gpu_memory_utilization=0.90,
-          tensor_parallel_size=torch.cuda.device_count() or 1)
+          gpu_memory_utilization=0.80, enforce_eager=True,
+          tensor_parallel_size=1)
 sp = SamplingParams(temperature=0.2, top_p=0.95, max_tokens=320)
 
 def run(label, lora):

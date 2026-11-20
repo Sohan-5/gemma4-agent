@@ -3013,3 +3013,61 @@ candidate intervention is a prompt rule - after a rejected edit, re-read the reg
 retrying, and never resend an `old_string` that was already rejected. Per the standing habit
 it gets an 8-task probe with a manipulation check first: if the rule does not reduce repeated
 identical `old_string` retries, any score difference is noise and the lever closes.
+
+## 54. The probe crashed at 8 minutes and reported RUNNING for three hours
+
+The token-id probe was cancelled after about three hours of wall clock. Its log, which
+survives a cancel, shows it had been dead almost the whole time: last log event at
+**t=489 s**, a `torch.OutOfMemoryError` trying to allocate 20 MiB during CUDA graph capture.
+`EngineCore failed to start`, all four workers terminated, and the kernel then sat in status
+`RUNNING` for roughly 170 further minutes.
+
+Three things I reported during those three hours were wrong, and all three came from reading
+a proxy instead of the thing itself.
+
+**It was not one L4.** I read `machine_shape: "NvidiaL4"` out of `kernel-metadata.json` and
+told the user "single L4, so no x4 billing - my worry about that is unfounded", retracting a
+hypothesis that was correct. The log says `tensor_parallel_size: 4`, `world_size=4`,
+`Worker_TP0` through `Worker_TP3`. The kernel had four GPUs, and because my code read
+`tensor_parallel_size=torch.cuda.device_count()`, it used all four to serve a model that
+loads in 3.63 GiB on one. **The metadata file is what was pushed, not what was allocated** -
+the same seam as FINDINGS 25, one layer out: I inspected the request and reported it as the
+machine.
+
+**It was not loading.** Every status check I made after 22:59 was of a crashed kernel, and I
+read each one as slow progress and said so. The Kaggle status endpoint reports the *session*,
+not the computation, so watching status is not watching progress. A watcher that polls status
+cannot distinguish a long load from a dead engine; only the log can, and the log is only
+retrievable once the kernel stops.
+
+**The cost is larger than I said, and I cannot measure it.** L4x4 bills double per the project
+rules, so ~3 h of wall clock is plausibly ~6 GPU-hours rather than the 3 I quoted - about a
+fifth of the weekly quota, for nothing. Whether Kaggle bills a hung post-crash kernel for the
+full wall clock I do not know, and quota is visible only in the Kaggle UI, so this stays an
+estimate.
+
+What the eight minutes before the crash did establish, from the tokenizer rather than from
+vLLM's parser source, independently reconfirming FINDINGS 48:
+
+| string | ids |
+|---|---|
+| `<\|tool_call>` | [48] |
+| `<tool_call\|>` | [49] |
+| `<\|"\|>` | [52] |
+| `<\|turn>` | [105] |
+| `<turn\|>` | [106] |
+
+All single tokens. The adapter assert also passed - exactly one candidate, sha
+`b81116a35e567bb2`, random_v12 - and the rendered prompt tail shows the chat template emitting
+Gemma's native argument syntax with tools declared. So the probe's setup is sound and only the
+engine configuration was wrong.
+
+Fixed in `kaggle/build_tokprobe_nb.py`: `tensor_parallel_size=1`, `enforce_eager=True` (this
+probe generates a few hundred tokens twice, so graph capture buys nothing and was the entire
+failure), `gpu_memory_utilization=0.80`.
+
+Two rules out of this. **Never derive the machine from the pushed metadata** - have the
+notebook print `torch.cuda.device_count()` as its first GPU act, which the fixed version now
+does. And **a status poll is not a progress poll**: a GPU kernel that has not finished at a
+few times its estimate should be presumed failed rather than slow, because the evidence that
+would distinguish them is withheld until it stops.
