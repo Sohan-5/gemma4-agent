@@ -54,10 +54,11 @@ covers every assistant turn in the window, so one forward pass trains many decis
 Run v10: a zero-init adapter was discovered, served, and left the score unchanged at 3/32
 (the same three tasks). The pipeline works; only the weights are new.
 
-### Run SMOKE first
+### The step cap is pre-committed, and every capped run saves
 
-`SMOKE_STEPS` trains a few dozen steps, measures tokens/sec and projects the full run.
-Do not start the full run until that projection is in front of you.""")
+`STOP_AFTER` caps the optimizer steps and the adapter is saved either way, with a
+checkpoint every `CKPT_EVERY` steps. Set the cap from a measured loss curve before
+pushing: the Kaggle CLI has no cancel, so a running kernel cannot be stopped from here.""")
 
 md("## 1. Settings")
 code("""MODEL_NAME   = 'gemma-4-e4b-it-qat-w4a16-ct'
@@ -72,16 +73,28 @@ MAX_SEQ      = 14336     # the harness's compaction threshold
 WARMUP       = 20
 SEED         = 0
 
-SMOKE_STEPS  = 0         # 0 = full run, which SAVES the adapter; any other value trains
-                         # that many steps and saves NOTHING.
+STOP_AFTER   = 40        # hard cap on optimizer steps; 0 = run all of them. A capped run
+                         # now SAVES (it used to discard, which is what made v2's OOM total).
                          #
-                         # Sized wrongly once, expensively. SMOKE_STEPS=40 with ACCUM=8 is
+                         # 40 is pre-committed from v2's own measured loss curve:
+                         #   step  1  1.6833     step 15  0.5192     step 25  0.3834
+                         #   step  5  1.5197     step 20  0.4046     step 30  0.3934
+                         # Flat from ~25, so the 68 steps that N_KEEP=544 implies would pay
+                         # ~2.7x past the plateau. The pre-registered question is whether the
+                         # adapter ACTS at all, which a step-40 adapter answers. The cap also
+                         # has to live here rather than in a decision later: the Kaggle CLI
+                         # has no cancel, so a running kernel cannot be stopped from here.
+                         #
+                         # Sized wrongly once, expensively. STOP_AFTER=40 with ACCUM=8 is
                          # 320 windows - 59% of N_KEEP=544 - so the "smoke test" cost ~1.8 h
                          # wall / ~3.6 quota-h and then threw the adapter away, after which
                          # the full run would cost 6.0 h more. A smoke run is steps x ACCUM
                          # WINDOWS, not steps; at ~7.8k tokens/window and 389 tok/s, budget
                          # roughly 0.9 quota-min per window. 5 steps = 40 windows = ~0.3 h
                          # quota is a smoke test. 40 steps is most of a training run.
+CKPT_EVERY   = 10        # save the adapter every N optimizer steps; 0 = only at the end.
+                         # v2 reached step 30/40 with the loss down from 1.68 to 0.39, then
+                         # OOMed on one window and saved nothing: 3.4 quota-h for a log.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
 N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everything.
                          # Smallest tier that is decisive for the ACTION_ONLY question, which
@@ -106,7 +119,7 @@ SELECT_BY    = 'random'  # within each action class: 'random' (default) or 'dens
                          # figure. The table that doubled it was right; I "corrected" it the
                          # wrong way.
 OUT          = '/kaggle/working/adapters/main_lora'
-print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
+print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | stop_after {STOP_AFTER or "none"} | ckpt {CKPT_EVERY}')""")
 
 md("""## 2. Install from the wheelhouse
 
@@ -432,7 +445,7 @@ from torch.optim.lr_scheduler import LambdaLR
 
 order = list(range(len(examples))) * EPOCHS
 random.Random(SEED).shuffle(order)
-total_steps = SMOKE_STEPS if SMOKE_STEPS else len(order) // ACCUM
+total_steps = STOP_AFTER if STOP_AFTER else len(order) // ACCUM
 # 545 windows at accum 8 is only ~68 optimizer steps, so a fixed 20-step warmup would spend
 # a third of training ramping up. Scale it, with a floor.
 warm = min(WARMUP, max(5, total_steps // 10))
@@ -444,6 +457,32 @@ sched = LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) *
 dev = trainable[0].device
 model.train()
 losses, seen_tokens, step, t0 = [], 0, 0, time.time()
+oom_skipped = []
+
+# Save mid-run, not only at the end. train-ao v2 reached step 30 of 40 - the loss had
+# already fallen 1.68 -> 0.39 - then hit a CUDA OOM on one long window and exited with
+# NOTHING saved, so 1.7 h wall / 3.4 quota-h bought a log and no adapter. A run that can
+# only deliver by finishing is a run whose whole cost is at risk from its last window.
+def save_adapter(path, note=''):
+    from safetensors.torch import save_file
+    os.makedirs(path, exist_ok=True)
+    tensors = {}
+    for name in targets:
+        mod = model.get_submodule(name)
+        tensors[f'base_model.model.{name}.lora_A.weight'] = mod.lora_A.detach().cpu().to(torch.bfloat16)
+        tensors[f'base_model.model.{name}.lora_B.weight'] = mod.lora_B.detach().cpu().to(torch.bfloat16)
+    save_file(tensors, f'{path}/adapter_model.safetensors')
+    json.dump({'peft_type': 'LORA', 'task_type': 'CAUSAL_LM',
+               'base_model_name_or_path': f'google/{MODEL_NAME}',
+               'r': LORA_RANK, 'lora_alpha': LORA_ALPHA, 'lora_dropout': LORA_DROPOUT,
+               'bias': 'none', 'target_modules': list(SUFFIX), 'fan_in_fan_out': False,
+               'inference_mode': True, 'init_lora_weights': True, 'modules_to_save': None,
+               'rank_pattern': {}, 'alpha_pattern': {}, 'use_dora': False,
+               'use_rslora': False, 'revision': None},
+              open(f'{path}/adapter_config.json', 'w'), indent=2)
+    mx = max(float(v.abs().max()) for n, v in tensors.items() if 'lora_B' in n)
+    print(f'  saved {path} ({len(tensors)} tensors, lora_B max abs {mx:.4g}) {note}')
+    return mx
 
 import torch.nn.functional as F
 body, head = model.model, model.lm_head        # transformer trunk and LM head
@@ -460,8 +499,20 @@ def supervised_loss(ids, lab):
 
 for k, idx in enumerate(order):
     ids, lab = examples[idx][0], examples[idx][1]
-    loss, n_sup = supervised_loss(ids, lab)
-    (loss / ACCUM).backward()
+    # One window must not be able to end the run. v2 died in backward asking for 5.74 GiB
+    # with 4.07 GiB free on GPU 1: a single near-MAX_SEQ window, with gradient checkpointing
+    # already on and expandable_segments already set. Skipping it costs one window out of
+    # several hundred; letting it raise costs the entire run.
+    try:
+        loss, n_sup = supervised_loss(ids, lab)
+        (loss / ACCUM).backward()
+    except torch.cuda.OutOfMemoryError:
+        oom_skipped.append((idx, len(ids)))
+        opt.zero_grad(set_to_none=True)
+        torch.cuda.empty_cache()
+        print(f'  OOM on window {idx} ({len(ids)} tokens) - skipped '
+              f'({len(oom_skipped)} so far)')
+        continue
     losses.append(loss.item())
     seen_tokens += len(ids)
 
@@ -473,7 +524,12 @@ for k, idx in enumerate(order):
             el = time.time() - t0
             print(f'step {step:4d}/{total_steps}  loss {sum(losses[-40:])/len(losses[-40:]):.4f}'
                   f'  {seen_tokens/el:7.0f} tok/s  {el/60:5.1f} min', flush=True)
-        if SMOKE_STEPS and step >= SMOKE_STEPS:
+        # Checkpoint every CKPT_EVERY steps, so the run's value does not sit entirely on
+        # its final window. A later checkpoint overwrites the earlier one; OUT is what
+        # section 8 then validates, whether the loop finished or died.
+        if CKPT_EVERY and step % CKPT_EVERY == 0:
+            save_adapter(OUT, f'checkpoint at step {step}')
+        if STOP_AFTER and step >= STOP_AFTER:
             break
 
 elapsed = time.time() - t0
@@ -496,30 +552,19 @@ ALL_TOKENS = 24.56e6
 print(f'for reference, all {N_ALL} windows ({ALL_TOKENS/1e6:.2f}M tokens, measured on CPU): '
       f'{ALL_TOKENS*EPOCHS/rate/3600*2:.1f} h quota')
 print()
-if SMOKE_STEPS:
-    print('SMOKE run - nothing saved.')
-else:
-    print('Full run complete.')""")
+print(f'windows skipped for OOM: {len(oom_skipped)}'
+      + (f'  (largest {max(t for _, t in oom_skipped)} tokens)' if oom_skipped else ''))
+print('stopped at the STOP_AFTER cap.' if STOP_AFTER and step >= STOP_AFTER
+      else 'ran every step.')""")
 
 md("## 8. Save the adapter\nSaved in the exact layout run v10 proved the harness discovers and serves; the key names and the non-zero `lora_B` are asserted rather than assumed.")
-code("""if not SMOKE_STEPS:
-    from safetensors.torch import save_file
-    os.makedirs(OUT, exist_ok=True)
-    tensors = {}
-    for name in targets:
-        mod = model.get_submodule(name)
-        tensors[f'base_model.model.{name}.lora_A.weight'] = mod.lora_A.detach().cpu().to(torch.bfloat16)
-        tensors[f'base_model.model.{name}.lora_B.weight'] = mod.lora_B.detach().cpu().to(torch.bfloat16)
-    save_file(tensors, f'{OUT}/adapter_model.safetensors')
-    json.dump({'peft_type': 'LORA', 'task_type': 'CAUSAL_LM',
-               'base_model_name_or_path': f'google/{MODEL_NAME}',
-               'r': LORA_RANK, 'lora_alpha': LORA_ALPHA, 'lora_dropout': LORA_DROPOUT,
-               'bias': 'none', 'target_modules': list(SUFFIX), 'fan_in_fan_out': False,
-               'inference_mode': True, 'init_lora_weights': True, 'modules_to_save': None,
-               'rank_pattern': {}, 'alpha_pattern': {}, 'use_dora': False,
-               'use_rslora': False, 'revision': None},
-              open(f'{OUT}/adapter_config.json', 'w'), indent=2)
-
+code("""if True:
+    # The save itself lives in save_adapter(), defined before the training loop so the
+    # checkpoints and this final write are the SAME code. Keeping a second copy here is
+    # how five other duplicate-copy bugs in this project started.
+    save_adapter(OUT, 'final')
+    from safetensors.torch import load_file
+    tensors = load_file(f'{OUT}/adapter_model.safetensors')
     k = sorted(tensors)[0]
     size = os.path.getsize(f'{OUT}/adapter_model.safetensors') / 1e6
     print('files  :', sorted(os.listdir(OUT)))
@@ -533,8 +578,7 @@ code("""if not SMOKE_STEPS:
     print('lora_B max abs:', mx)
     assert mx > 0, 'lora_B is all zeros - training changed nothing'
     print('\\nadapter OK - matches the format verified in run v10')
-else:
-    print('smoke run: nothing saved')""")
+""")
 
 nb = nbf.v4.new_notebook()
 nb.cells = C

@@ -3401,3 +3401,65 @@ minutes it took, and it should have been done before trusting the gate rather th
 recorded training rate to judge it against, having looked in `runs/lora*/` - where there is
 none, because `lora8` is the no-op adapter test. The rate was sitting in a comment in
 `build_train_nb.py`. Look in the builder, not only the logs.
+
+## 61. The ACTION_ONLY data trains. The run that proved it saved nothing.
+
+`train-ao` v2 ran 1.7 h, reached step 30 of 40, and died in `backward` with
+`OutOfMemoryError: Tried to allocate 5.74 GiB. GPU 1 has ... 4.07 GiB free`. Because the
+adapter was written only after the loop, **3.4 quota-hours produced a log and no adapter.**
+What the log does contain is the first real evidence on the arm:
+
+```
+trainable params: 34,881,536 of 8,100,132,814 (0.431%)
+step    1/40  loss 1.6833      380 tok/s    3.1 min
+step    5/40  loss 1.5197      374 tok/s   17.0 min
+step   10/40  loss 0.8053      377 tok/s   31.9 min
+step   15/40  loss 0.5192      376 tok/s   48.4 min
+step   20/40  loss 0.4046      377 tok/s   63.5 min
+step   25/40  loss 0.3834      377 tok/s   79.8 min
+step   30/40  loss 0.3934      376 tok/s   95.8 min
+```
+
+**The labels are learnable:** 1.68 -> 0.38 in 25 steps, flat after. This is the first thing
+measured on ACTION_ONLY that is about learning rather than about structure; maskcheck only
+ever showed the supervision was in the right place. It does **not** yet say the adapter acts
+in the harness - that is the pre-registered check and still needs an adapter.
+
+Three facts worth keeping:
+
+- **E4B is 8.1B parameters**, not 4B (`8,100,132,814`). The "4B" is the MatFormer effective
+  size. Memory budgeting should use 8.1B.
+- **377 tok/s measured**, against the 389 used for every projection in this repo. Close
+  enough that the estimates stand, now first-hand on this config.
+- **544 windows is 4.91M tokens, not 4.24M** as the builder's table claimed. So N_KEEP=544
+  is 3.6 h wall = **7.2 quota-h**, not the 6.0 h I quoted when asking to spend it.
+
+**Why the OOM is not a tuning problem.** Gradient checkpointing was already on,
+`expandable_segments:True` already set, per-device batch already 1, and the loss already
+avoids materialising full-vocabulary logits (section 6 computes the LM head on supervised
+positions only). The failure is a single near-`MAX_SEQ` window needing 5.74 GiB in one
+allocation. So the fix is not to make every step cheaper, it is to stop one window from
+ending the run.
+
+Three changes, all in `build_train_nb.py`:
+
+1. **OOM guard.** `supervised_loss` + `backward` sit in `try/except
+   torch.cuda.OutOfMemoryError`; a failing window is skipped, counted, and reported at the
+   end with its token length. Caveat recorded honestly: the handler calls `zero_grad`, which
+   discards the gradients already accumulated in that `ACCUM` window, so up to 7 good windows
+   are dropped with the bad one. The alternative - continuing from a half-finished backward -
+   leaves some parameters with gradients and others without, which is worse.
+2. **`CKPT_EVERY = 10`.** `save_adapter()` is defined *before* the loop and called every 10
+   steps, so a run that dies late still leaves a usable adapter. Section 8 now calls the same
+   function instead of keeping its own copy of the save - this project has had five
+   duplicate-copy bugs and one of them cost v1.
+3. **`SMOKE_STEPS` is now `STOP_AFTER`, and a capped run SAVES.** Discarding the adapter is
+   what turned v2's OOM from a setback into a total loss. The cap is 40, pre-committed from
+   the loss curve above: flat from step 25, so the 68 steps N_KEEP=544 implies would pay 2.7x
+   past the plateau. 40 steps is 320 windows, ~2.1 h wall, **~4.3 quota-h** - cheaper than
+   the 7.2 h full run and sufficient for the pre-registered question, which is whether the
+   adapter acts at all.
+
+The cap has to be set before pushing: **the Kaggle CLI has no cancel subcommand**, so a
+running kernel cannot be stopped from here at all. That is why v2 ran to its OOM rather than
+being killed once the mis-sizing was understood.
