@@ -234,6 +234,44 @@ for s, e in spans[:6]:
     print(f'  span {s:6d}-{e:6d}  {text[s:s+70]!r}')
 print('\\nMASKING OK')""")
 
+md("""## 5b. ACTION_ONLY: is the narration actually gone from what we supervise?
+
+FINDINGS 56 traced both adapter failures to one cause - the corpus's prose, 21.4% of it
+carrying `## Phase` headers our prompt never asks for - and the fix is
+`convert_trajectories.ACTION_ONLY`, which empties the assistant's `content` on turns that also
+make a tool call. Supervision already covered the whole assistant span, so the narration was
+exactly what was being taught.
+
+`kaggle/test_action_only.py` checks the converter on a laptop. This checks the thing that
+matters, which the converter cannot see: the **rendered, tokenized, supervised** text. A
+scaffolding header surviving anywhere in the labels means the adapter would learn it again.""")
+code(r"""import re
+SCAFFOLD = re.compile(r'##+\s*Phase|\*\*Phase\s|Phase\s+[0-9]+[.:]')
+
+bad_scaffold = []
+sup_tokens = call_tokens = 0
+for r, ids, labels, text, spans in kept:
+    dec = tok.decode([i for i, l in zip(ids, labels) if l != -100])
+    if SCAFFOLD.search(dec):
+        bad_scaffold.append((r.get('instance_id') or '?', SCAFFOLD.search(dec).group(0)))
+    sup_tokens += sum(1 for l in labels if l != -100)
+    # How much of the signal is the call itself rather than anything around it.
+    call_tokens += dec.count('call:')
+
+print('windows whose labels still contain narration scaffolding : %d / %d'
+      % (len(bad_scaffold), len(kept)))
+for iid, hit in bad_scaffold[:5]:
+    print('   ', iid, '->', repr(hit))
+print('supervised tokens total: %d  |  tool calls in the labels: %d' % (sup_tokens, call_tokens))
+print('mean supervised tokens per call: %.1f' % (sup_tokens / max(1, call_tokens)))
+
+# The manipulation check for the whole arm. If this does not hold, ACTION_ONLY did not take
+# and no training run should start: it would reproduce FINDINGS 56 at ~6 GPU-hours.
+assert not bad_scaffold, 'narration still supervised in %d windows' % len(bad_scaffold)
+assert call_tokens > 0, 'no tool calls in the labels at all - supervision is on the wrong text'
+print()
+print('ACTION_ONLY OK: every supervised span is action, not narration.')""")
+
 md("""## 6. Is the tool-call surface the one vLLM will parse?
 
 The decoded labels show `call:read_file{{"filepath": ...}}` - **two** brace pairs. That is

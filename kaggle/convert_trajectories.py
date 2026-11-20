@@ -41,6 +41,25 @@ HARNESS_TOOLS = {
 # response) is safe: the assistant's own reasoning is preserved by thinking_config.
 DROP_CALLS = {"think"}
 
+# ACTION_ONLY: drop the assistant's narration from any turn that also makes a tool call.
+#
+# FINDINGS 56 traced both failed adapters to one cause. The corpus is Qwen3-Coder's prose and
+# 21.4% of it carries `## Phase` headers our own prompt never asks for; v11 learned to narrate
+# at length and act a little (1,200 prose chars/turn, 5.8 calls/task), v12 to narrate briefly
+# and barely act at all (278 chars, 0.1 calls/task). In 54 of v12's 56 turns there is no tool
+# call at all - not a malformed one. Both learned the corpus's prose instead of its actions.
+#
+# Supervision already covers the whole assistant span, narration included, so the narration is
+# exactly what was taught. Emptying `content` on acting turns makes the supervised span BE the
+# tool call, which needs no new masking logic: the existing span finder and the maskcheck
+# notebook verify it unchanged.
+#
+# What this gives up, stated plainly: the model is taught to act without writing a plan first.
+# Our system prompt supplies the 7-step plan, and `thinking_config` still allows private
+# reasoning at inference, so the bet is that the recipe can come from the prompt. It is a bet,
+# and the manipulation check for the arm is tool calls per task - not resolve rate.
+ACTION_ONLY = True
+
 # The harness truncates tool output before the agent ever sees it: command output at 5,000
 # characters, read_file at 150 lines / 10,000 characters. OpenHands had no such caps, so
 # these trajectories carry tool responses the harness would never produce.
@@ -330,7 +349,8 @@ def convert_trajectory(row, system_prompt):
 
         content = rw(m.get("content") or "")
         if kept:
-            out.append({"role": "assistant", "content": content,
+            out.append({"role": "assistant",
+                        "content": "" if ACTION_ONLY else content,
                         "tool_calls": [k[0] for k in kept]})
             out.extend(k[1] for k in kept if k[1] is not None)
         elif content.strip() and not calls:

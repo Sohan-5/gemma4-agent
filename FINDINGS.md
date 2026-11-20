@@ -3178,3 +3178,49 @@ planned: supervise on tool-call tokens only, so the `## Phase` narration carries
 Before any GPU hour, that gets a free CPU check - build the masked set and confirm the rendered
 targets contain calls and no narration - and then the in-harness 8-task probe with the
 manipulation check being tool calls per task, not resolve rate.
+
+## 57. ACTION_ONLY: the fix FINDINGS 56 implies, and the free checks before any GPU hour
+
+FINDINGS 56 left lever 2 with one identified cause - the corpus's narration - and one planned
+fix. Implemented as `convert_trajectories.ACTION_ONLY`: on any assistant turn that also makes
+a tool call, `content` is emptied. Supervision already covered the whole assistant span, so the
+narration was precisely what was being taught; emptying it makes the supervised span **be** the
+tool call, which needs no new masking logic. The existing span finder and the maskcheck
+notebook verify it unchanged, which is the point - the proven machinery is reused rather than
+replaced.
+
+A turn with **no** call keeps its content. That distinction is deliberate: a no-call turn is the
+model reasoning, not the corpus's scaffolding, and `thinking_config` still allows private
+reasoning at inference. What the change gives up, stated plainly, is that the model is taught
+to act without first writing a plan. Our system prompt supplies the 7-step recipe, so the bet
+is that the plan can come from the prompt. It is a bet.
+
+Two checks, both costing nothing:
+
+**`kaggle/test_action_only.py`, on the laptop.** Converts a synthetic row in the documented
+schema and asserts the acting turns carry the call and no narration, the `edit_file` arguments
+survive byte-identical, a narration-only turn still survives, and `check_messages` is clean. It
+passes. It also **discriminates**: with `ACTION_ONLY = False` it fails on seven assertions,
+naming the three `## Phase` strings that leak into acting turns. A test that passes either way
+would have told me nothing, which is the FINDINGS 23/33 manipulation-check rule applied to my
+own test.
+
+**Section 5b of `gemma4-maskcheck`, a CPU kernel, no GPU quota.** The converter cannot see the
+thing that matters: the rendered, tokenized, *supervised* text. 5b decodes the labels of every
+window, asserts no `## Phase`-family scaffolding survives anywhere in them, and reports
+supervised tokens per tool call. This is the gate on the arm - if it fails, ACTION_ONLY did not
+take and no training run starts, because starting one would reproduce FINDINGS 56 at ~6
+GPU-hours.
+
+Two process notes from building this.
+
+Shell escaping mangled a regex on the way into the notebook builder, the **fourth** such failure
+in this project, and the documented lesson - write scripts to files rather than through shell
+quoting - was one I had already recorded and did not follow. The notebook text was correct by
+luck, because Python passes an unrecognised `\s` escape through while warning about it.
+
+And `nbformat` stamps a **random id on every cell**, so two builds of an unchanged notebook
+never hash the same. I used a byte hash to check that a change had not altered the output; it
+proved nothing, and two consecutive no-op builds confirmed it. A notebook comparison has to
+compare cell sources, not file bytes - the same shape as FINDINGS 25, where the artifact
+measured was not the artifact run.
