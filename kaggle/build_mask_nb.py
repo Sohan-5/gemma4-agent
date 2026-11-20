@@ -359,5 +359,13 @@ for i, c in enumerate(nb.cells):
         print('CELL', i, 'SyntaxError:', e)
 if bad:
     raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
-nbf.write(nb, str(out))
-print(f'{len(nb.cells)} cells, 0 syntax errors -> {out}')
+# Write BOTH copies. kaggle/push_mask/ is what `kaggle kernels push` uploads, and a
+# hand-copied duplicate is the FINDINGS 25 seam: on Nov 16 kaggle/push/ still carried a
+# PROMPT_HASH from two prompts ago while kaggle/ had the current one, so the notebook built
+# and the notebook run were different files. build_nb.py was fixed to own both copies then;
+# this builder was not, and the first thing I did after editing it was hand-copy the file.
+for _dest in (out, ROOT / 'kaggle' / 'push_mask' / 'gemma4-maskcheck.ipynb'):
+    _dest.parent.mkdir(parents=True, exist_ok=True)
+    nbf.write(nb, str(_dest))
+    print('wrote', _dest.relative_to(ROOT))
+print(f'{len(nb.cells)} cells, 0 syntax errors')
