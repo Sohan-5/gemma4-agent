@@ -3224,3 +3224,46 @@ never hash the same. I used a byte hash to check that a change had not altered t
 proved nothing, and two consecutive no-op builds confirmed it. A notebook comparison has to
 compare cell sources, not file bytes - the same shape as FINDINGS 25, where the artifact
 measured was not the artifact run.
+
+## 58. The gate measured stale data, and I changed the design on its reading
+
+maskcheck v8 failed 5b: 113 of 400 windows still carried `## Phase` in the supervised labels.
+I read that as a refutation of a design choice - keeping assistant turns that make no tool
+call, on the reasoning that a no-call turn is the model thinking rather than the corpus's
+scaffolding - changed the converter to drop those turns, inverted the laptop test's assertion
+to match, and said so.
+
+Then v9 came back with **byte-identical figures**: 113/400, 102,921 supervised tokens, 537
+calls, 191.7 tokens per call. A change with any effect cannot leave every number the same.
+
+The maskcheck notebook reads both its data and its converter from the **data kernel's output**:
+
+```
+DATA = glob.glob('/kaggle/input/**/train.jsonl', recursive=True)[0]
+CONV = os.path.dirname(glob.glob('/kaggle/input/**/convert_trajectories.py', recursive=True)[0])
+```
+
+So editing `kaggle/convert_trajectories.py` locally changes nothing until
+`sohanw23/gemma4-data` is re-run and regenerates `train.jsonl`. Both maskcheck runs scored
+data built before ACTION_ONLY existed. **ACTION_ONLY's effect has never been measured.**
+
+This is FINDINGS 25 for the third time in this session - the artifact measured was not the
+artifact changed - and the costly part was not the wasted CPU run, it was what I did with the
+reading. The 113 windows are perfectly explained by acting turns' narration, which ACTION_ONLY
+alone removes; they are no evidence at all about no-call turns. I had a plausible story, a
+number that fit it, and I shipped a design change on the pair without checking that the number
+could see the change.
+
+Corrected: `ACTION_ONLY` and `DROP_SILENT_TURNS` are now separate flags, the second **off**.
+ACTION_ONLY is measured first; silent turns are dropped only if 5b still fails afterwards. The
+laptop test follows the flag rather than a reading. `build_data_nb.py` now writes both notebook
+copies, like `build_nb.py` and `build_mask_nb.py` - it was the third builder maintaining its
+push copy by hand.
+
+The rule this leaves: **before reading a gate's result, confirm the gate can see the change.**
+Where a notebook's inputs come from another kernel's output, a local edit is invisible until
+that kernel re-runs, and a number that did not move is the first thing to check - not the last.
+
+Order from here, all CPU and free until the last step: data kernel re-run (version 7, pushed)
+-> maskcheck 5b against the new `train.jsonl` -> only then the training arm, whose own
+manipulation check is tool calls per task.

@@ -274,7 +274,13 @@ nb.cells = C
 # "No kernel name found in notebook and no override provided."
 nb.metadata = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}}
 out = ROOT / 'kaggle' / 'gemma4-data.ipynb'
-nbf.write(nb, str(out))
+# Both copies, for the reason in build_nb.py: kaggle/push_data/ is what gets uploaded, and a
+# hand-maintained duplicate is how a two-prompts-old PROMPT_HASH ended up in the kernel that
+# actually ran (FINDINGS 25).
+for _dest in (out, ROOT / 'kaggle' / 'push_data' / 'gemma4-data.ipynb'):
+    _dest.parent.mkdir(parents=True, exist_ok=True)
+    nbf.write(nb, str(_dest))
+    print('wrote', _dest.relative_to(ROOT))
 
 import ast
 bad = 0

@@ -60,6 +60,21 @@ DROP_CALLS = {"think"}
 # and the manipulation check for the arm is tool calls per task - not resolve rate.
 ACTION_ONLY = True
 
+# DROP_SILENT_TURNS also removes assistant turns that make no call at all.
+#
+# Kept separate and OFF by default, deliberately. I turned this on once already, on the
+# strength of maskcheck 5b reporting 113/400 windows with `## Phase` still in their labels -
+# and that number was measured on the PREVIOUS data. The maskcheck notebook reads `train.jsonl`
+# and `convert_trajectories.py` from the data kernel's OUTPUT, so editing this file locally
+# changes nothing until the data kernel is re-run. Two maskcheck versions returned byte-
+# identical figures (113/400, 102,921 supervised tokens, 191.7 per call) and I read the second
+# as evidence about a change it had never seen.
+#
+# So the 113 may come from acting turns' narration, which ACTION_ONLY alone removes, and
+# dropping silent turns may be unnecessary. One change at a time, each measured: ACTION_ONLY
+# first, then this only if 5b still fails.
+DROP_SILENT_TURNS = False
+
 # The harness truncates tool output before the agent ever sees it: command output at 5,000
 # characters, read_file at 150 lines / 10,000 characters. OpenHands had no such caps, so
 # these trajectories carry tool responses the harness would never produce.
@@ -353,8 +368,12 @@ def convert_trajectory(row, system_prompt):
                         "content": "" if ACTION_ONLY else content,
                         "tool_calls": [k[0] for k in kept]})
             out.extend(k[1] for k in kept if k[1] is not None)
-        elif content.strip() and not calls:
+        elif content.strip() and not calls and not DROP_SILENT_TURNS:
             out.append({"role": "assistant", "content": content})
+        # With DROP_SILENT_TURNS a turn that makes no call is dropped outright, so every
+        # supervised turn is an action. That costs the adapter any capacity to deliberate in
+        # text, which for a 4B may be the right trade (Agentless) or may remove reasoning it
+        # needs - so it stays off until measurement says ACTION_ONLY alone is insufficient.
         # else: a think-only turn, which leaves nothing behind
 
         i = j

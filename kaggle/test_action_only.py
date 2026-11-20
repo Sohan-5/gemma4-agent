@@ -3,8 +3,8 @@
 FINDINGS 56 identified the cause of both adapter failures as the corpus's narration, and the
 fix as emptying the assistant's `content` on turns that also make a tool call. This checks the
 converter does exactly that and nothing else: the calls survive with their arguments intact,
-the narration is gone from acting turns, and a narration-only turn is still kept, because a
-turn with no call is the model reasoning rather than imitating the corpus's scaffolding.
+the narration is gone from acting turns, and a turn that makes no call follows
+DROP_SILENT_TURNS rather than a guess.
 
 The real test - that the rendered, tokenized, supervised span contains the call and no
 narration - needs the tokenizer and belongs in the maskcheck CPU kernel, which costs no GPU
@@ -64,10 +64,13 @@ def main():
         if m.get('content'):
             fails.append('acting turn still carries content: %r' % m['content'][:60])
 
-    # A turn with no call is the model's own reasoning, not the corpus's scaffolding, so it
-    # stays. If this ever becomes 0 the converter is dropping reasoning it should keep.
-    if len(talking) != 1:
-        fails.append('expected the 1 narration-only turn to survive, got %d' % len(talking))
+    # A no-call turn survives unless DROP_SILENT_TURNS is on. This assertion was briefly
+    # inverted on the strength of a maskcheck figure measured against data the change had
+    # never reached; it follows the flag now rather than that reading.
+    want = 0 if C.DROP_SILENT_TURNS else 1
+    if len(talking) != want:
+        fails.append('expected %d narration-only turn(s) with DROP_SILENT_TURNS=%s, got %d'
+                     % (want, C.DROP_SILENT_TURNS, len(talking)))
 
     # The actions themselves must be untouched by the change.
     names = [c['function']['name'] for m in acting for c in m['tool_calls']]
@@ -97,7 +100,7 @@ def main():
             print('FAIL:', f)
         raise SystemExit(1)
     print('PASS: acting turns carry the call and no narration; arguments intact; '
-          'a no-call reasoning turn survives; structure clean.')
+          'no-call turns follow DROP_SILENT_TURNS; structure clean.')
 
 
 if __name__ == '__main__':
