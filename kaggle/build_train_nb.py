@@ -72,9 +72,16 @@ MAX_SEQ      = 14336     # the harness's compaction threshold
 WARMUP       = 20
 SEED         = 0
 
-SMOKE_STEPS  = 40        # 0 = full run. The notebook's own rule is to read the projection
-                         # before committing, and the multiplier question in FINDINGS 59 makes
-                         # that doubly worth doing: this run's `GPUs:` line settles it.
+SMOKE_STEPS  = 0         # 0 = full run, which SAVES the adapter; any other value trains
+                         # that many steps and saves NOTHING.
+                         #
+                         # Sized wrongly once, expensively. SMOKE_STEPS=40 with ACCUM=8 is
+                         # 320 windows - 59% of N_KEEP=544 - so the "smoke test" cost ~1.8 h
+                         # wall / ~3.6 quota-h and then threw the adapter away, after which
+                         # the full run would cost 6.0 h more. A smoke run is steps x ACCUM
+                         # WINDOWS, not steps; at ~7.8k tokens/window and 389 tok/s, budget
+                         # roughly 0.9 quota-min per window. 5 steps = 40 windows = ~0.3 h
+                         # quota is a smoke test. 40 steps is most of a training run.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
 N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everything.
                          # Smallest tier that is decisive for the ACTION_ONLY question, which
@@ -82,15 +89,22 @@ N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everythi
 SELECT_BY    = 'random'  # within each action class: 'random' (default) or 'density' (v11).
                          # The mix is preserved exactly at every size (measured locally over
                          # all 2,725 windows), so N_KEEP only buys coverage:
-                         #   544 -> 4.24M tokens,  3.0 quota-h
-                         #   900 -> 7.04M tokens,  5.0 quota-h   <- this run
-                         #  1100 -> 8.60M tokens,  6.1 quota-h
-                         #  2725 -> 25.0M tokens, 17.9 quota-h
+                         #        tokens     wall h   quota h (2x, measured)
+                         #   544 -> 4.24M        3.0      6.0   <- this run
+                         #   900 -> 7.04M        5.0     10.0
+                         #  1100 -> 8.60M        6.1     12.3
+                         #  2725 -> 25.0M       17.9     35.9   (over the weekly 30 h)
                          # tokens / 389 tok/s, the rate MEASURED in the v11 train run
-                         # (7.23M tokens in 309.5 min = 5.16 h). There is no x2: these runs
-                         # use machine_shape NvidiaL4, a single L4, which bills at wall
-                         # clock. The earlier table doubled it for L4x4 and so overstated
-                         # every row by 2x.
+                         # (7.23M tokens in 309.5 min = 5.16 h), then DOUBLED.
+                         #
+                         # The x2 is real and MEASURED: train-ao v1 printed `GPUs: 4`. This
+                         # comment used to deny it on the grounds that machine_shape says
+                         # NvidiaL4, a single L4. That reasoning is void - FINDINGS 54 showed
+                         # machine_shape is not what gets allocated (the tokprobe asked for
+                         # one L4 and was handed four), and this is the second confirmation.
+                         # L4x4 bills at 2x wall clock, so every row here is 2x the wall
+                         # figure. The table that doubled it was right; I "corrected" it the
+                         # wrong way.
 OUT          = '/kaggle/working/adapters/main_lora'
 print(f'rank {LORA_RANK} | lr {LR} | accum {ACCUM} | smoke {SMOKE_STEPS or "off"}')""")
 
@@ -262,7 +276,16 @@ def encode(messages):
             n += 1
     return (ids, labels) if n else None
 
-probe = tok.apply_chat_template(dictify_args(rows[0]['messages']), tools=TOOLS, tokenize=False)
+# Probe a row that can actually exercise all four markers, rather than whichever row the
+# shuffle put first. This is the SAME brittleness that failed maskcheck v10 and that I fixed
+# in build_mask_nb.py - and then did not fix in this builder's own copy, so train-ao v1 died
+# on it at 4 minutes. A row whose only call is the closing submit_patch has no tool response
+# by design, so the tool-response markers are legitimately absent and the assertion fires on
+# its own narrowness, not on the data.
+_probe_row = next((r for r in rows
+                   if any(m.get('role') == 'tool' for m in r['messages'])), None)
+assert _probe_row is not None, 'no row in the data contains a tool response at all'
+probe = tok.apply_chat_template(dictify_args(_probe_row['messages']), tools=TOOLS, tokenize=False)
 for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
     assert marker in probe, f'marker missing from the rendered text: {marker}'
 # Gemma 4 renders tool-call arguments in its own syntax, not JSON. If this fires, the
@@ -332,7 +355,7 @@ if N_KEEP and N_KEEP < len(examples):
                 for e in by_act[act][:min(round(N_KEEP * sh), len(by_act[act]))]]
     random.Random(SEED).shuffle(examples)       # selection order must not become curriculum
     tk = report(examples, 'stratified')
-    print(f'projected at 389 tok/s: {tk/389/3600:.1f} h wall = quota (machine_shape NvidiaL4 bills wall clock)')""")
+    print(f'projected at 389 tok/s: {tk/389/3600:.1f} h wall = {tk/389/3600*2:.1f} h quota (L4x4 bills 2x; GPUs:4 measured in train-ao v1)')""")
 
 md("## 5. Model and adapter\nLoRA implemented directly: `base(x) + (dropout(x) @ A.T @ B.T) * alpha/r`, with `B` zero-initialised so the adapter starts as an exact no-op and training moves it away from zero. Targets are chosen by `isinstance(m, nn.Linear)` inside `language_model` - Gemma 4's vision tower uses `Gemma4ClippableLinear`, and a name-based filter would wrongly pick up 148 of those.")
 code("""import math

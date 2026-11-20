@@ -3343,3 +3343,61 @@ calls per task** on an 8-task in-harness probe, against 0.1 for `random_v12` and
 adapter. Resolve rate is not the check. If tool calls per task does not clear roughly half the
 no-adapter figure, ACTION_ONLY did not fix what FINDINGS 56 identified and lever 2 closes for
 good rather than being retried at a larger N_KEEP.
+
+## 60. The quota multiplier is 2x, measured. And my "smoke run" was 59% of a training run.
+
+`train-ao` v1 printed, before it crashed:
+
+```
+rank 16 | lr 0.0001 | accum 8 | smoke 40
+GPUs: 4
+2699 of 2699 windows | 25.0M tokens
+```
+
+**`GPUs: 4`.** The 1x/2x question that FINDINGS 59 left open is settled: a training kernel is
+allocated four L4s and bills at **2x wall clock**. `kernel-metadata.json` says
+`machine_shape: "NvidiaL4"`, a single L4, and that is the second time that field has been
+ignored - the tokprobe asked for one and was handed four (FINDINGS 54). A comment in
+`build_train_nb.py` had used that field to deny the 2x and to "correct" an earlier cost table
+by halving it. The earlier table was right; the correction was wrong, and it was wrong for a
+reason already recorded in this file. Every training estimate that relied on it was
+understated by half.
+
+| windows | tokens | wall h | quota h (2x, measured) |
+| --- | --- | --- | --- |
+| 544 | 4.24M | 3.0 | **6.0** |
+| 900 | 7.04M | 5.0 | 10.0 |
+| 2,699 | 24.55M | 17.9 | 35.9 (over the weekly 30 h) |
+
+**v1 died on a bug I had already fixed elsewhere.** The crash was
+`AssertionError: marker missing from the rendered text: <tool_response|>` - the identical
+brittle probe that failed maskcheck v10, which takes `rows[0]` and demands all four template
+markers. A row whose only call is the closing `submit_patch` has no tool response by design.
+I fixed it in `build_mask_nb.py` and did not fix this builder's own copy. Fifth instance in
+this project of one logical thing kept in several hand-maintained copies. Swept all five
+builders afterwards: only these two ever had it, both now fixed.
+
+**The expensive error: `SMOKE_STEPS` counts steps, and a step is `ACCUM` windows.**
+`SMOKE_STEPS = 40` with `ACCUM = 8` is **320 windows - 59% of N_KEEP=544**. At the measured
+389 tok/s that is ~1.8 h wall, **~3.6 quota-h**, and because `SMOKE_STEPS != 0` the notebook
+prints `SMOKE run - nothing saved.` So it trains most of an adapter and discards it, after
+which the full run costs 6.0 h more. I described this to the user as costing "minutes" - wrong
+by about a hundredfold. The 57-minute elapsed time I was treating as a possible hang was in
+fact exactly on projection.
+
+Rule: a smoke run is **steps x ACCUM windows**, not steps. Budget ~0.9 quota-minutes per
+window (7.8k tokens/window at 389 tok/s, doubled). 5 steps = 40 windows = ~0.3 quota-h is a
+smoke test. `SMOKE_STEPS` now defaults to 0.
+
+**A second near-miss, checked rather than assumed.** maskcheck v11 passed the ACTION_ONLY
+gate, but maskcheck and the trainer keep *separate copies* of the span-finding code, so the
+gate validated one and the GPU spends on the other - the FINDINGS 25 seam exactly. Diffed
+them: `assistant_char_spans` differs only by a docstring and a one-line refactor, `encode`
+only by variable names and whether a reason string is returned, and both cap at
+`max_seq = 14336`. Semantically identical, so v11's result does transfer. Worth the two
+minutes it took, and it should have been done before trusting the gate rather than after.
+
+**The 389 tok/s baseline was not missing.** When the run passed 54 minutes I said there was no
+recorded training rate to judge it against, having looked in `runs/lora*/` - where there is
+none, because `lora8` is the no-op adapter test. The rate was sitting in a comment in
+`build_train_nb.py`. Look in the builder, not only the logs.
