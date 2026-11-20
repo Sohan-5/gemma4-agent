@@ -3463,3 +3463,54 @@ Three changes, all in `build_train_nb.py`:
 The cap has to be set before pushing: **the Kaggle CLI has no cancel subcommand**, so a
 running kernel cannot be stopped from here at all. That is why v2 ran to its OOM rather than
 being killed once the mis-sizing was understood.
+
+## 62. The pre-registered criterion failed its own validation, before any data arrived.
+
+Wrote the verdict for the ACTION_ONLY arm as a script (`kaggle/verdict_ao.py`) while the
+training run was still going, so the rule would be code rather than a judgement made after
+seeing the numbers. Then validated the script against the runs whose answers are already
+known. Two things came out of that, both before any ACTION_ONLY data existed.
+
+**1. The baseline in every table here needed to be paired, and was.** `runs/v21` with no
+adapter is **12.5 calls/task over 129 tasks**; restricted to the 8 tasks the adapter probes
+actually ran it is **8.4**. The 8.4 that FINDINGS 56 and the pre-registration carry is the
+paired figure and is correct - but a script that reads the whole directory reproduces 12.5
+and silently compares an 8-task probe to a 129-task run. `verdict_ao.py` now restricts the
+baseline to the probe's own task ids.
+
+**2. The criterion itself was wrong, and would have passed a dead adapter.** Measured on the
+same 8 tasks:
+
+| condition | calls/task | patch produced | touched gold | resolved |
+| --- | --- | --- | --- | --- |
+| no adapter (v21, same 8) | 8.4 | **8/8** | 4/8 | 1/8 |
+| `density_v11` (v23) | 5.8 | **0/8** | 0/8 | 0/8 |
+| `random_v12` (v24) | 0.1 | **0/8** | 0/8 | 0/8 |
+
+The pre-registration made **calls/task >= 4.2** the primary check. `density_v11` scores
+**5.8** and produced **not one diff on any task**. So the rule as written would have returned
+PASS on an adapter already known to be a total failure, and the arm would have proceeded to a
+larger N_KEEP on the strength of it. That is the same shape of error as FINDINGS 58: a
+plausible story, a number that fits it, and no check that the number discriminates.
+
+Replaced with **patch produced (`patch_chars > 0`) on >= half the tasks**, which separates
+all three known conditions perfectly - 8/8 against 0/8 and 0/8 - and is still not resolve
+rate, so it keeps the reason resolve rate was rejected in the first place: 8 tasks cannot
+distinguish a real effect from noise. Validated both ways: the rule FAILS v23 and v24, and
+PASSES v21 (116 of 129 patches against a threshold of 64). calls/task, touched-gold and
+resolved are all still reported, as diagnostics.
+
+**Also corrected: "8/8" never meant resolved.** The tables in FINDINGS 40 and 56 use "patch"
+for a non-empty diff. The no-adapter baseline resolves **1 of these 8**, and touches the gold
+file on 4. Anyone reading "no adapter 8/8" as eight fixes would be wrong by a factor of
+eight, and the arm's success condition is not "match 8/8 resolved".
+
+The criterion was changed **before** the run landed, and the reason is recorded here so the
+change cannot later be mistaken for fitting the result. A criterion that has not been run
+against cases whose answers are known is not pre-registered, only written down.
+
+Also prepared while the run was going, all CPU-free: `kaggle/prep_eval_ao.py`, which pins the
+new adapter by content hash (FINDINGS 39: a path substring match picked the wrong adapter
+once, and both adapters we hold are rank 16) and wires `build_nb.py`; a separate
+`gemma4-eval-ao` kernel so the probe cannot overwrite the baseline eval's output; and
+`build_nb.py` now owns that third notebook copy rather than leaving it to be hand-copied.

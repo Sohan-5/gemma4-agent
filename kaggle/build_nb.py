@@ -492,8 +492,12 @@ for _sk in sorted((ROOT / 'submission' / 'skills').iterdir()):
 # value from two prompts ago, while kaggle/ had the current one. A build that writes one and
 # not the other is the FINDINGS 25 seam - the artifact measured is not the artifact run - so
 # the build owns both and they cannot drift.
+# push_eval_ao/ is the ACTION_ONLY probe's own kernel (gemma4-eval-ao), kept separate so it
+# cannot overwrite the baseline eval's output and so the adapter it mounts is unambiguous.
+# It is a THIRD copy of the same notebook, so the build owns it for the same reason.
 for _dest in (ROOT / 'kaggle' / 'gemma4-agent-dev-eval.ipynb',
-              ROOT / 'kaggle' / 'push' / 'gemma4-agent-dev-eval.ipynb'):
+              ROOT / 'kaggle' / 'push' / 'gemma4-agent-dev-eval.ipynb',
+              ROOT / 'kaggle' / 'push_eval_ao' / 'gemma4-agent-dev-eval.ipynb'):
     nbf.write(nb, _dest)
     print('wrote', _dest.relative_to(ROOT))
 print(len(C), 'cells, 0 syntax errors')
