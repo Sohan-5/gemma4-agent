@@ -110,7 +110,15 @@ TURN_CLOSE = '<turn|>'
 TR_OPEN    = '<|tool_response>'
 TR_CLOSE   = '<tool_response|>'
 
-probe = tok.apply_chat_template(dictify_args(rows[0]['messages']), tools=TOOLS, tokenize=False)
+# Probe a row that can actually exercise all four markers, rather than whichever row the
+# shuffle put first. rows[0] used to work by luck; after ACTION_ONLY regenerated the data it
+# landed on a row whose only call is the closing submit_patch, which has no response, so the
+# tool-response markers were legitimately absent and the gate failed on its own brittleness.
+_probe_row = next((r for r in rows
+                   if any(m.get('role') == 'tool' for m in r['messages'])), None)
+assert _probe_row is not None, 'no row in the data contains a tool response at all'
+probe = tok.apply_chat_template(dictify_args(_probe_row['messages']), tools=TOOLS,
+                                tokenize=False)
 for marker in (TURN_OPEN, TURN_CLOSE, TR_OPEN, TR_CLOSE):
     assert marker in probe, f'marker not found in rendered text: {marker}'
 assert '<|"|>' in probe, 'tool-call arguments are not rendering in Gemma 4 native syntax'

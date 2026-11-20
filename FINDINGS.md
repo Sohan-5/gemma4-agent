@@ -3267,3 +3267,79 @@ that kernel re-runs, and a number that did not move is the first thing to check 
 Order from here, all CPU and free until the last step: data kernel re-run (version 7, pushed)
 -> maskcheck 5b against the new `train.jsonl` -> only then the training arm, whose own
 manipulation check is tool calls per task.
+
+## 59. ACTION_ONLY passes its gate, and the training economics improved as a side effect
+
+`gemma4-maskcheck` v11, CPU, no GPU quota. Two failures preceded it and neither was the data:
+v9 was stale (FINDINGS 58), and v10 failed on my own brittle assertion - section 2 probed
+`rows[0]` and required all four template markers, which had worked by luck until regeneration
+put a row whose only call is the closing `submit_patch` first. That row legitimately has no
+tool response. The probe now scans for a row that contains one and asserts such a row exists,
+so it tests the template rather than the order of the shuffle.
+
+Before trusting the gate again I measured the regenerated `train.jsonl` directly:
+
+| | count |
+|---|---|
+| rows | 2,699 |
+| acting turns | 36,450 |
+| acting turns still carrying narration | **0** |
+| narration-only turns | **0** |
+
+The second zero retires the design dilemma of FINDINGS 58 entirely. There are **no**
+narration-only assistant turns in this data even with `DROP_SILENT_TURNS` off - the
+`elif content and not calls` branch never fires, because every converted assistant turn makes
+a call. So there was never a trade between teaching action and preserving reasoning: the corpus
+contributes no reasoning-only turns. `DROP_SILENT_TURNS` is a no-op here, and the 113 windows
+of FINDINGS 58 were entirely acting-turn narration, as inferred there and now confirmed.
+
+The gate then passed on its own terms:
+
+```
+windows where tool output leaked into the labels : 0 / 400
+windows where the system prompt leaked           : 0 / 400
+windows whose labels still contain narration scaffolding : 0 / 400
+ACTION_ONLY OK: every supervised span is action, not narration.
+```
+
+**A side effect worth more than it looks.** Supervised share of the corpus is now **22.7%**
+(5.581M of 24.55M tokens), and **44.0%** across the densest 269 windows. Per 400 windows the
+labels now carry 5,317 tool calls against 537 before - roughly ten times the decisions per
+window, because shorter assistant turns let far more of them fit inside `MAX_SEQ`. The
+economics of the arm changed, not just its content.
+
+My prediction was directionally right and wrong in size: I said tokens per call would fall
+well below 191.7, and it fell to 154.5, a 19% drop rather than a collapse. The reason is that
+most supervised tokens were never prose - they are `edit_file` arguments, which is precisely
+what should be learned. Prose was a minority of tokens while still appearing in 113 of 400
+windows.
+
+**An unresolved number that gates the ask.** Two estimates in this repo disagree on whether a
+training kernel bills at 1x or 2x. `build_train_nb.py` states "There is no x2: these runs use
+machine_shape NvidiaL4, a single L4" and corrects an earlier table for doubling it; the
+maskcheck cost table doubles wall to quota. FINDINGS 54 showed `machine_shape` in the pushed
+metadata is **not** what gets allocated - the tokprobe asked for NvidiaL4 and was given four -
+so the comment's reasoning does not hold even where its conclusion might. No existing training
+log records a GPU count, and quota is visible only in the Kaggle UI.
+
+The training notebook already prints `GPUs: n` before anything else, so the next run settles it
+from its own log. Until then the estimate is a **range**, and the cost table reads:
+
+| windows | tokens | wall h | quota h, 1x - 2x |
+|---|---|---|---|
+| 544 | 4.24M | ~3.0 | 3.0 - 6.0 |
+| 900 | 7.04M | ~5.0 | 5.0 - 10.0 |
+| 2,699 | 24.55M | ~17.9 | 17.9 - 35.9 |
+
+The full corpus is not affordable either way against a 30 h weekly quota. Set up at
+**N_KEEP = 544** with `SMOKE_STEPS = 40` first, in a **new kernel** `gemma4-train-ao` so the
+v11 and v12 adapters stay separately identifiable (FINDINGS 39, where a substring match picked
+the wrong one). The smoke run costs minutes, reports the GPU count and a measured projection,
+and the notebook's own standing rule is not to start a full run without that projection in
+front of you.
+
+The pre-registration for the arm, fixed here before the spend: the manipulation check is **tool
+calls per task** on an 8-task in-harness probe, against 0.1 for `random_v12` and 8.4 with no
+adapter. Resolve rate is not the check. If tool calls per task does not clear roughly half the
+no-adapter figure, ACTION_ONLY did not fix what FINDINGS 56 identified and lever 2 closes for
+good rather than being retried at a larger N_KEEP.

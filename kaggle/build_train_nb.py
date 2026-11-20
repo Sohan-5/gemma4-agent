@@ -72,9 +72,13 @@ MAX_SEQ      = 14336     # the harness's compaction threshold
 WARMUP       = 20
 SEED         = 0
 
-SMOKE_STEPS  = 0         # 0 = full run. Measured 380 tok/s in v9; projection in FINDINGS 11.
+SMOKE_STEPS  = 40        # 0 = full run. The notebook's own rule is to read the projection
+                         # before committing, and the multiplier question in FINDINGS 59 makes
+                         # that doubly worth doing: this run's `GPUs:` line settles it.
 SUBSET       = 0         # windows to encode; 0 = all (encoding is ~2 min for 2,725)
-N_KEEP       = 900       # windows kept, stratified by action; 0 = keep everything.
+N_KEEP       = 544       # windows kept, stratified by action; 0 = keep everything.
+                         # Smallest tier that is decisive for the ACTION_ONLY question, which
+                         # is whether the adapter ACTS at all - not whether it scores.
 SELECT_BY    = 'random'  # within each action class: 'random' (default) or 'density' (v11).
                          # The mix is preserved exactly at every size (measured locally over
                          # all 2,725 windows), so N_KEEP only buys coverage:
@@ -528,5 +532,11 @@ for i, c in enumerate(nb.cells):
 # notebooks reached Kaggle. Fail instead of warning.
 if bad:
     raise SystemExit(f'refusing to write a notebook with {bad} syntax error(s)')
-nbf.write(nb, str(out))
-print(f'{len(nb.cells)} cells, 0 syntax errors -> {out}')
+# Both copies, for the reason in build_nb.py: a hand-maintained push copy is how a
+# two-prompts-old value reached the kernel that actually ran (FINDINGS 25). This is the
+# fourth builder in this repo to need the same fix.
+for _dest in (out, ROOT / 'kaggle' / 'push_train_ao' / 'gemma4-train.ipynb'):
+    _dest.parent.mkdir(parents=True, exist_ok=True)
+    nbf.write(nb, str(_dest))
+    print('wrote', _dest.relative_to(ROOT))
+print(f'{len(nb.cells)} cells, 0 syntax errors')
