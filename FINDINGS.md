@@ -3611,3 +3611,65 @@ hypothesis was wrong.
 `edit_lines` lever. `agent.yaml` declares only `skills/locate`, so the files are inert - a
 few KB, no behavioural effect - but they are dead weight in the artifact and should come out
 when the submission is next touched for a real reason. Not worth a submission slot on its own.
+
+## 65. ACTION_ONLY PASSES the pre-registered check. And the adapter now over-acts.
+
+`gemma4-eval-ao` v2, 8 tasks, `condition='full'`, adapter identity confirmed in the log
+before the result was read (`adapter identity verified by sha256: 4b19ee793d1d5384`,
+`discovered adapters: ['main_lora'] ranks [16]`) - so the gate demonstrably saw the change,
+which FINDINGS 58 is about.
+
+| | no adapter (v21, same 8) | `density_v11` | `random_v12` | **ACTION_ONLY** |
+| --- | --- | --- | --- | --- |
+| patch produced | 8/8 | 0/8 | 0/8 | **7/8** |
+| tool calls / task | 8.4 | 5.8 | 0.1 | **33.9** |
+| touched gold file | 4/8 | 0/8 | 0/8 | **6/8** |
+| resolved | 1/8 | 0/8 | 0/8 | **1/8** |
+
+**VERDICT: PASS**, 7 patches against the pre-registered threshold of 4. Two adapters in a row
+produced nothing at all; this one produces diffs on 7 of 8 tasks and touches the gold file
+more often than no adapter does. FINDINGS 56's diagnosis - that the corpus taught narration
+and the adapters stopped producing work - is now supported by an intervention that changed
+the behaviour it targeted. **Lever 2 is open again, for the first time in this project.**
+
+**Resolve rate is 1/8, identical to no adapter, and that is not a result.** 8 tasks against
+an 8-flip-per-32 noise floor cannot show an effect either way. This was pre-registered as not
+the criterion precisely so a flat resolve figure could not be read as failure, and a good one
+could not be read as success.
+
+**The new failure mode: the adapter over-acts.** 33.9 calls/task against 8.4, and the live
+budget (`eval_config.yaml`: `max_tool_calls: 60`, `max_turns: 75`, `max_time_minutes: 6`) now
+binds:
+
+| task | calls | v21 calls | patch chars | gold | resolved |
+| --- | --- | --- | --- | --- | --- |
+| fastapi_11355 | **60** | 11 | **0** | no | no |
+| requests_6592 | **60** | 7 | 578 | yes | no |
+| httpx_3672 | 50 | 10 | 3625 | yes | no |
+| fastapi_11194 | 33 | 11 | 1820 | yes | no |
+| rich_2725 | 29 | 9 | 2601 | no | no |
+| rich_2943 | 17 | 9 | 399 | yes | **yes** |
+| rich_3006 | 14 | 4 | 569 | yes | no |
+| requests_6589 | 8 | 6 | 469 | yes | no |
+
+**2 of 8 exhausted the 60-call budget**, and one of them - `fastapi_11355` - spent all 60
+calls and produced no diff at all. That is the single failure inside the 7/8. Mean wall time
+is **229 s against 84 s** for no adapter on the same tasks, 2.7x, against a 360 s per-task
+limit and a 12-hour total for ~120 hidden tasks. So this adapter is a budget risk on the real
+submission even though it passed the manipulation check.
+
+Correction: the cap is **60** tool calls. CLAUDE.md still records the old 5 min / 45 calls,
+and I quoted 45 from it before reading `eval_config.yaml`. The config as run is the authority
+(FINDINGS 43a, the same rule that killed the edit-retry lever before it cost anything).
+
+**What this does and does not license.** It licenses continuing lever 2. It does **not**
+license scaling N_KEEP on the strength of a resolve figure measured at n=8, and it does not
+show the adapter helps. The two questions now separable, and neither answered:
+
+1. Does it resolve more at n=129, where the noise floor is known? Needs a paired 129-task run
+   against v21/v25, same config, ~4-6 quota-h by the standing estimate.
+2. Is the over-acting a budget artefact or a loop? 60 calls producing 0 bytes looks like the
+   edit-retry pathology of FINDINGS 55 (42-43% of rejected `old_string`s resent byte-identical),
+   now with more turns to spend on it. Checkable free from the traces this run already wrote.
+
+Question 2 is free and comes first.
