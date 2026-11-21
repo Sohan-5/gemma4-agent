@@ -76,8 +76,11 @@ def main(dirs):
         print('=' * 72)
         print('%s   %d tasks   %d calls   %.1f calls/task'
               % (d, p['tasks'], p['total'], p['total'] / max(p['tasks'], 1)))
-        print('  identical-call repeats: %d of %d  (%.1f%%)'
-              % (p['reps'], p['total'], p['rate']))
+        # Report BOTH. FINDINGS 67: fp=0.5 moved absolute repeats 142 -> 134 while total
+        # calls rose 293 -> 387, so the rate fell 48.5% -> 34.6% on the denominator alone.
+        # A rate is fragile whenever the intervention changes the total.
+        print('  identical-call repeats: %d of %d  (%.1f%%)  = %.1f per task'
+              % (p['reps'], p['total'], p['rate'], p['reps'] / max(p['tasks'], 1)))
         for fn, n in p['per_tool'].most_common():
             print('     %-18s %4d calls, %4d of them repeats' % (fn, n, p['rep_tool'][fn]))
         for tr, tn, iid in p['worst'][:3]:

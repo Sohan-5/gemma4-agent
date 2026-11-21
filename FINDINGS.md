@@ -3726,3 +3726,55 @@ have read as "no prose anywhere". Those keys do not exist in this schema - the f
 `message`, with `extra.event_type` and `tool_calls`. A null from a probe that cannot see the
 quantity is not a measurement, which is the FINDINGS 58 rule applied to my own analysis
 rather than to a kernel.
+
+## 67. frequency_penalty is incompatible with verbatim-copy tools. Lever closed for ~1 quota-h.
+
+`gemma4-eval-ao` v3: same 8 tasks, same adapter (sha `4b19ee793d1d5384` confirmed in the log),
+one change - `frequency_penalty: 0.5`, verified present in the config as run.
+
+| | calls/task | identical repeats | total calls | patch | gold | resolved | sec/task |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ACTION_ONLY, no penalty | 33.9 | 142 | 293 | **7/8** | 6/8 | 1/8 | 229 |
+| ACTION_ONLY, fp=0.5 | 42.1 | 134 | 387 | **0/8** | 0/8 | 0/8 | 264 |
+
+**Pre-registered outcome: decoding is NOT the cause.** The repeat rate came in at **34.6%**,
+above the 30% line fixed before the run, so the remaining candidate stands: narration was
+partly load-bearing as progress state. The secondary guard also fired - patch production was
+required not to fall below 7/8 and it fell to **0/8**.
+
+**The rate was the wrong statistic, and the raw counts say so.** Absolute repeats barely moved,
+**142 -> 134**, while total calls rose 293 -> 387. The fall from 48.5% to 34.6% is almost
+entirely denominator. A rate is fragile whenever the intervention changes the total; repeats
+per task would have been the robust measure. The pre-registration still reached the right
+branch, but by luck of where the ratio landed rather than by measuring the thing that matters.
+`audit_repeats.py` should report repeats per task alongside the rate.
+
+**Why it broke the agent, confirmed from the artifacts rather than inferred.** `edit_file`
+went from 7 applied of 13 to **0 applied of 38**. A rejected `old_string` reads:
+
+```
+"def super\_len(\"super\_len\"):\ r\".*\ndef super\_Len\( o \):"
+```
+
+Markdown-escaped underscores, injected regex fragments, and `super_len` rendered
+`super_Len` - one capital letter off. Three of four sampled edit calls had `old_string`
+**empty** with a large `new_string`. Two calls also used invented tool names, `readCommand`
+and `runCommand`.
+
+The mechanism is direct: `edit_file` matches `old_string` character for character against
+file content the model has just seen in a `read_file` result. A frequency penalty lowers the
+probability of exactly those tokens *because* they have just appeared. The penalty is
+therefore not a neutral anti-looping knob here - **it actively fights the one thing the edit
+tool requires.** Generalises beyond this project: any agent harness whose edits are applied
+by exact string match should be expected to break under frequency or presence penalties, and
+the failure is silent, surfacing as "old_string not found" rather than as a decoding
+complaint.
+
+**Cost:** ~1 quota-h to close a lever and to rule out one of two candidate causes. Eighth
+lever closed in this project, and the sixth closed for under half a GPU-hour.
+
+**What stands:** the ACTION_ONLY adapter produces patches on 7/8 and touches gold on 6/8
+(better than no adapter's 4/8) while looping on ~48% of its calls, and the loop is not a
+decoding artefact. The untested candidate is that emptying `content` on every acting turn
+removed the agent's only record of what it had already tried. That predicts a converter
+change - truncate narration rather than delete it - and a retrain at ~4.3 quota-h.
