@@ -3572,3 +3572,42 @@ probe actually ran, so the pairing holds even if the subset selection ever chang
 
 Pushed as `gemma4-eval-ao`, its own kernel, so it cannot overwrite the baseline eval's output.
 Verdict rule is fixed and in code (FINDINGS 62): **patch produced on >= 4 of 8**.
+
+## 64. A leaderboard noise replicate, and two of my claims withdrawn.
+
+**The submission slot was being wasted.** One submission per day is free signal - no GPU
+quota, no money - and the competition had received **one** submission since Nov 17 (ref
+58465480, 0.06) with the final deadline Dec 2. Three days of signal went unused while the
+GPU arm consumed quota. Confirmed from the API that the cap is real: after submitting,
+`0 submissions remaining today`.
+
+`submission/` is unchanged since that upload (clean tree at `03bfe87`, "Revert to cb9506"),
+so today's slot could only carry a byte-identical config. Submitted anyway as **ref
+58653612**, explicitly as a replicate: the project has a *local* noise floor but no
+leaderboard one, and without it a future one-task gain cannot be called detectable. The
+agent is identical, so any score difference is leaderboard variance.
+
+Registered before the score lands: the hidden public split is ~60 tasks, so one task is ~1.7
+points. If the replicate returns 0.06 the variance is under a task; if it returns 0.03 or
+0.10, then single-task improvements are invisible on this board and selection must be made on
+the 129 dev tasks alone.
+
+**Withdrawn: a noise figure I had no right to quote.** I described four 129-task runs - 14,
+13, 10, 10 resolved - as "essentially the same config" and derived "+/-1.5 points" from the
+spread. They are not repeats: v15 and v21 differ in whether the localiser worked at all, v25
+and v26 in the prompt. The project's real noise floor comes from genuine identical repeats
+(v8/v9, v6/v14, FINDINGS 2 and 20): **8 flips on 32 tasks**. A spread across runs that differ
+is not a noise measurement, it is four different measurements.
+
+**Withdrawn: "we may be sitting on a better config than we submitted."** v15's 14/129 is the
+best 129-task resolve count on record, and `runs/v15` holds only a CSV - no
+`system_as_run.md`, no traces - so it looks unreproducible. But FINDINGS 27 already settles
+it: v15 is the same config as v21 **with a dead localiser**, and repairing the localiser gave
+10/129, paired McNemar p = 0.344. So there is no better config going unsubmitted, and the
+submitted 0.06 sits right next to v21's 7.8% locally. Checked before acting on it; the
+hypothesis was wrong.
+
+**Noted while checking the zip:** `skills/edit-lines/` is still packaged, from the closed
+`edit_lines` lever. `agent.yaml` declares only `skills/locate`, so the files are inert - a
+few KB, no behavioural effect - but they are dead weight in the artifact and should come out
+when the submission is next touched for a real reason. Not worth a submission slot on its own.

@@ -230,8 +230,13 @@ if GEN_BUDGET == 'wide':
 _cands = sorted(glob.glob('/kaggle/input/**/adapters/main_lora/adapter_config.json',
                           recursive=True))
 if USE_ADAPTER:
+    # Match the slug anywhere in the path, not directly under /input/. A kernel_sources
+    # mount is '/kaggle/input/notebooks/<user>/<slug>/', so '/input/<slug>/' matches nothing
+    # and eval-ao v1 failed its own identity assertion with the adapter present and correct.
+    # Loosening this is safe because identity is pinned by ADAPTER_SHA256 below, on content -
+    # the path was never what established which adapter this is (FINDINGS 39).
     _want = [q for q in _cands
-             if ('/input/' + ADAPTER_KERNEL + '/') in q.replace(os.sep, '/')]
+             if ('/' + ADAPTER_KERNEL + '/') in q.replace(os.sep, '/')]
     _want = [q for q in _want if 'sample_submission' not in q]
     assert len(_want) == 1, (
         'expected exactly one adapter from kernel ' + repr(ADAPTER_KERNEL)
