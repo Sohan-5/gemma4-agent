@@ -3514,3 +3514,61 @@ new adapter by content hash (FINDINGS 39: a path substring match picked the wron
 once, and both adapters we hold are rank 16) and wires `build_nb.py`; a separate
 `gemma4-eval-ao` kernel so the probe cannot overwrite the baseline eval's output; and
 `build_nb.py` now owns that third notebook copy rather than leaving it to be hand-copied.
+
+## 63. The ACTION_ONLY adapter exists. Both run fixes were load-bearing.
+
+`train-ao` v3 ran to its cap and saved:
+
+```
+40 optimizer steps | warmup 5
+step    1/40  loss 1.6833      387 tok/s    3.1 min
+step   10/40  loss 0.7879      380 tok/s   31.7 min
+  saved checkpoint at step 10 (lora_B max abs 0.0007706)
+step   20/40  loss 0.4022      379 tok/s   63.0 min
+  saved checkpoint at step 20 (lora_B max abs 0.001488)
+step   30/40  loss 0.3927      379 tok/s   95.1 min
+  saved checkpoint at step 30 (lora_B max abs 0.001831)
+OOM on window 156 (10600 tokens) - skipped (1 so far)
+step   40/40  loss 0.3172      379 tok/s  126.4 min
+40 steps, 2.87M tokens, 126.4 min, 379 tok/s
+this run: 2.87M tokens, 2.11 h wall, 4.21 h quota
+windows skipped for OOM: 1  (largest 10600 tokens)
+tensors: 516 | 69.8 MB | lora_B max abs 0.0018768310546875
+adapter OK - matches the format verified in run v10
+```
+
+**The OOM guard fired exactly once and the run survived.** Without it this would have been a
+third consecutive training run destroyed by one window, and the 4.21 quota-h would have
+bought another log. The guard was not a precaution, it was the difference between an adapter
+and nothing.
+
+**My diagnosis of the cause was wrong, though.** FINDINGS 61 called it "a single
+near-`MAX_SEQ` window". The window that OOMed is **10,600 tokens**, well under the 14,336
+cap - so length alone does not predict it, and a length filter would have had to discard far
+more than one window to catch this one. The guard works because it is reactive, not because
+the diagnosis was right. What actually drives the 5.74 GiB spike is unidentified; it is
+plausibly the supervised-position count rather than the sequence length, since the LM head is
+applied to supervised positions only. Not measured, so it stays a hypothesis.
+
+**Cost and rate, measured:** 379 tok/s on 4x L4, against the 389 every projection in this
+repo assumed - so the estimates stand. 2.11 h wall billed as **4.21 quota-h**, matching the
+4.3 h predicted from the loss curve. The full 2,699-window corpus would be **36.0 quota-h**,
+above the weekly 30 h ceiling, which settles that it is not reachable in one week.
+
+**Loss: 1.68 -> 0.3172.** The step-40 figure is below the step-25-30 plateau (0.382, 0.393),
+so the curve was not as flat as the cap assumed - the cosine schedule's final low LR
+plausibly explains the late drop. Pre-committing the cap at 40 was still right given no
+cancel exists, but a longer run is not obviously past diminishing returns the way I claimed.
+
+**Adapter identity is pinned by content**, not by path: sha256 `4b19ee793d1d5384`, 69.8 MB,
+516 tensors, `lora_B` non-zero (0.00188) so it is not the no-op. FINDINGS 39's wrong-adapter
+mistake cannot repeat silently.
+
+**The probe is paired and verified as paired before it ran.** All three baselines are
+`condition='full'` on `gemma-4-e4b-it-qat-w4a16-ct`, and v23 and v24 ran an identical set of
+8 tasks: fastapi_11194, fastapi_11355, httpx_3672, requests_6589, requests_6592, rich_2725,
+rich_2943, rich_3006. `verdict_ao.py` restricts the no-adapter baseline to whatever ids the
+probe actually ran, so the pairing holds even if the subset selection ever changes.
+
+Pushed as `gemma4-eval-ao`, its own kernel, so it cannot overwrite the baseline eval's output.
+Verdict rule is fixed and in code (FINDINGS 62): **patch produced on >= 4 of 8**.
