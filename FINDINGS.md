@@ -3673,3 +3673,56 @@ show the adapter helps. The two questions now separable, and neither answered:
    now with more turns to spend on it. Checkable free from the traces this run already wrote.
 
 Question 2 is free and comes first.
+
+## 66. What ACTION_ONLY actually did: prose halved, acting restored, and a repetition loop.
+
+Measured on the same 8 tasks, prose counted **per acting turn** (a turn that carries a tool
+call). Note the denominator: FINDINGS 40's chars/turn figures are over all turns, so these
+numbers are a different measure, not a correction of those.
+
+| | acting turns | prose chars / acting turn | continuation nudges | patch produced | identical-call repeats |
+| --- | --- | --- | --- | --- | --- |
+| no adapter | 75 | 1151 | 0 | 8/8 | **2.7%** |
+| `density_v11` | 46 | 1451 | 36 | 0/8 | - |
+| `random_v12` | 1 | 2478 | 24 | 0/8 | 0% |
+| **ACTION_ONLY** | **293** | **498** | 6 | **7/8** | **48.5%** |
+
+**The intervention did what it was designed to do.** Prose per acting turn fell from 1151 to
+498, acting turns went from 1 and 46 to 293, and the harness's "you made no tool call" nudges
+fell from 36 and 24 to 6. Three independent signals all moved the right way. This is a real
+manipulation check, not an inference from the loss curve.
+
+**And it introduced a worse pathology.** 48.5% of all calls are byte-identical repeats of a
+call already made in the same task, against **2.7%** for no adapter on the same 8 tasks and
+8.9% / 11.1% over all 129 in v21 / v25. The prompt as run forbids it in those words ("Do not
+repeat the same command. If something fails twice, try a different approach.") - a fourth
+instruction-following failure after FINDINGS 43, 45 and 55. One caveat on the counting that
+cuts the other way: the prompt *commands* one repeat at step 6 ("Run the same `python3 -c`
+command again"), so a few percent of repeats are obedience, not disobedience. The base rate
+of 2.7-11% bounds that, and it cannot account for 48.5%.
+
+`fastapi_11355` is the extreme and explains the one non-patch in the 7/8: **74 repeats out of
+75 calls**, the same `run_command {'command': 'ls -la /workspace'}` over and over, with the
+prose shrinking as it goes - 730 chars, then 125, then 68. It exhausted the budget and
+produced no diff. `requests_6592` is the same shape, 50 repeats of 62 calls.
+
+**The over-acting is not the edit-retry pathology.** That was my first guess, from FINDINGS
+55. Wrong: `edit_file` is only 13 of 293 calls. The loop is in `run_command` (159 calls, 84
+repeats) and `read_file` (105 calls, 55 repeats) - redundant re-observation, not retrying a
+rejected edit.
+
+**Hypothesis, not measured:** the narration was partly load-bearing. With `content` emptied on
+every acting turn, nothing in the supervised text carries what has already been tried, so
+each turn presents the model with the same apparent situation and it chooses the same action.
+If that is right, the fix is neither all narration nor none of it, but keeping enough to
+track progress. It is equally possible this is a decoding artefact - temperature 0.2 and
+top_p 0.95 (`configs/sampling.yaml`) is near-greedy, which is where degenerate loops live,
+and the config carries no frequency or presence penalty. Those two causes make different
+predictions and the cheaper one is testable first.
+
+**Method note on a null result I nearly published.** My first attempt to measure prose read
+`step['thought'] / ['content'] / ['text']`, got 0 chars/turn for every condition, and would
+have read as "no prose anywhere". Those keys do not exist in this schema - the fields are
+`message`, with `extra.event_type` and `tool_calls`. A null from a probe that cannot see the
+quantity is not a measurement, which is the FINDINGS 58 rule applied to my own analysis
+rather than to a kernel.
