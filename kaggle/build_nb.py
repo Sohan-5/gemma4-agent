@@ -68,6 +68,21 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
+FREQ_PENALTY = 0.5       # frequency_penalty added to configs/sampling.yaml; 0.0 = absent.
+                         # Targets the loop measured in FINDINGS 66: the ACTION_ONLY adapter
+                         # repeats a byte-identical call on 48.5% of its calls, against 2.7%
+                         # for no adapter on the same 8 tasks, and fastapi_11355 issued the
+                         # same `ls -la /workspace` 74 times out of 75 calls. Decoding is one
+                         # of the two candidate causes: temperature 0.2 with top_p 0.95 is
+                         # near-greedy, which is where degenerate loops live, and the config
+                         # carries no penalty at all. HARNESS_README section on
+                         # GenerationConstraints permits frequency_penalty and presence_penalty
+                         # unrestricted and forwards them to vLLM, so this is testable without
+                         # retraining - checked before spending, per FINDINGS 43a.
+                         #
+                         # Tests DECODING only. If the loop survives a penalty, the other
+                         # candidate stands: narration was partly load-bearing as progress
+                         # state, and the fix is a converter change plus a retrain.
 GEN_BUDGET = 'base'      # 'base' = thinking_budget 1024, max_output_tokens 4096 - what every
                          # run from v3 to v27 used. 'wide' = 4096 / 8192, the values the two
                          # most-voted public 31B notebooks ship (FINDINGS 49). This is the only
@@ -79,7 +94,7 @@ GEN_BUDGET = 'base'      # 'base' = thinking_budget 1024, max_output_tokens 4096
 # with different prompts share a results directory, and v25 and a v21 repeat would both be
 # 'e4b_full_n129_r1' (FINDINGS 41).
 PROMPT_HASH = '""" + PROMPT_HASH_LITERAL + """'
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}{f"_fp{FREQ_PENALTY}" if FREQ_PENALTY else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
@@ -206,6 +221,21 @@ else:
 # configs/sampling.yaml: the generation-budget arm. Rewritten by line prefix with a counted
 # assert, the same shape as the prompt arms above, so a renamed key fails the build instead of
 # silently leaving the budget at its default and labelling the run '_gw'.
+# frequency_penalty is APPENDED, not substituted: the key is absent from the base file, so a
+# prefix rewrite would make 0 edits and pass silently. Asserted present afterwards by reading
+# the file back, which is the only check that cannot pass on an unchanged file.
+if FREQ_PENALTY:
+    _sp = '/kaggle/working/submission/configs/sampling.yaml'
+    _txt = open(_sp).read()
+    assert 'frequency_penalty' not in _txt, 'frequency_penalty already present; refusing to double it'
+    _lines = _txt.splitlines()
+    _ins = next((i for i, l in enumerate(_lines) if l.startswith('thinking_config:')), len(_lines))
+    _lines.insert(_ins, 'frequency_penalty: ' + repr(float(FREQ_PENALTY)))
+    open(_sp, 'w').write(chr(10).join(_lines) + chr(10))
+    _back = open(_sp).read()
+    assert ('frequency_penalty: ' + repr(float(FREQ_PENALTY))) in _back,         'frequency_penalty did not land in sampling.yaml'
+    print('sampling.yaml ->', _back)
+
 if GEN_BUDGET == 'wide':
     _sp = '/kaggle/working/submission/configs/sampling.yaml'
     _out, _hits = [], 0
