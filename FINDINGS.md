@@ -3778,3 +3778,54 @@ lever closed in this project, and the sixth closed for under half a GPU-hour.
 decoding artefact. The untested candidate is that emptying `content` on every acting turn
 removed the agent's only record of what it had already tried. That predicts a converter
 change - truncate narration rather than delete it - and a retrain at ~4.3 quota-h.
+
+## 68. The loop runs through context compaction, which we cannot configure. Free, from traces.
+
+Per-step `metrics.prompt_tokens` in the existing traces shows compaction firing and discarding
+history. `fastapi_11355` under the ACTION_ONLY adapter climbs to ~13k tokens and collapses
+back to ~5.9k five times in 75 steps.
+
+| | compactions / task | identical repeats / task | calls / task |
+| --- | --- | --- | --- |
+| ACTION_ONLY (v29) | **3.4** | **17.8** | 33.9 |
+| ACTION_ONLY fp=0.5 (v30) | 2.8 | 16.8 | 42.1 |
+| no adapter, same 8 (v21) | **0.4** | ~0.25 | 9.4 |
+| no adapter, all 129 (v21) | 0.7 | 1.2 | 13.9 |
+
+**Within-task test, which controls for the obvious confound.** Compaction count and repeat
+count both rise with call count, so the cross-run correlation proves nothing on its own. The
+test that does not share that confound is whether the first call *after* a compaction is more
+likely to duplicate an earlier call than any other call in the same task:
+
+| run | first call after compaction | all other calls |
+| --- | --- | --- |
+| ACTION_ONLY (v29) | **69.2%** (36/52) | 44.0% (106/241) |
+| no adapter (v21, 129) | 12.5% (18/144) | 8.6% (141/1647) |
+| ACTION_ONLY fp=0.5 (v30) | 12.5% (5/40) | 37.2% (129/347) |
+
+**Suggestive, not established.** v29 and v21 move the same way, v29 strongly (+25 points).
+v30 goes the other way, and v30 is the run `frequency_penalty` had already broken - 0 of 38
+edits applied - so its behaviour is pathological for an unrelated reason. n is small: 52
+post-compaction calls in v29. Reported as support for a mechanism, not as proof of one.
+
+The picture it suggests is a feedback loop: the adapter issues more calls, more calls trigger
+compaction, compaction discards the record of what has been tried, and the model re-issues a
+call it already made - which costs more calls.
+
+**The obvious fix is not available.** `HARNESS_README` 7.2: compaction is configured by the
+harness on the ADK `App` in `scripts/inference.py` (`compaction_interval = 15`,
+`token_threshold = 14,336`, `event_retention_size = 5`, `overlap_size = 2`). It is not among
+the fields a submission may set - those are the generation constraints in section 5. So
+raising the threshold is closed, and the only quantity we control is how many events the agent
+generates.
+
+**Which reframes the arm.** The problem is not only that the adapter repeats itself, it is
+that it acts *uneconomically*: 33.9 calls/task against 8.4 for no adapter on the same tasks,
+and 2 of 8 tasks exhaust the 60-call budget. Note this also retires a standing claim:
+FINDINGS 43's "budget never binds" was measured on the base model and is false for this
+adapter.
+
+**Also checked and already answered, so not re-run:** the two config deltas FINDINGS 49 listed
+as untested - `max_output_tokens` and `thinking_budget` - were tested in FINDINGS 51
+(`GEN_BUDGET='wide'`, v28): 4x the thinking budget produced no more thinking. That lever is
+closed and `GEN_BUDGET` is correctly back at `'base'`.
