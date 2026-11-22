@@ -82,6 +82,8 @@ ACTION_ONLY = True
 NARRATION_CHARS = 240
 
 _SCAFFOLD_LINE = re.compile(r'^\s*(#{1,6}\s|\*\*Phase\s|Phase\s+[0-9]+\s*[.:])')
+# Same patterns, anywhere in the text, for the sentence-level pass below.
+_SCAFFOLD_ANY = re.compile(r'#{2,6}\s*Phase|\*\*Phase\s|Phase\s+[0-9]+\s*[.:]')
 
 
 def short_note(content, limit=None):
@@ -97,6 +99,16 @@ def short_note(content, limit=None):
     body = " ".join(l.strip() for l in str(content).splitlines()
                     if l.strip() and not _SCAFFOLD_LINE.match(l))
     body = re.sub(r"\s+", " ", body).strip()
+    # Drop whole SENTENCES that reference the source corpus's phase structure, e.g. "Now
+    # let's move to Phase 3." Dropping only the matched token would leave "Now let's move
+    # to ." Line-initial stripping above does not catch these: they are mid-sentence prose,
+    # and 111 of 24,668 notes carried one. They are also actively wrong to teach - the
+    # "Phases" belong to the OpenHands/Qwen prompt these trajectories were generated under,
+    # while our prompt has a numbered 6-step recipe and no phases, so the model would be
+    # learning to announce a structure it is never given.
+    if _SCAFFOLD_ANY.search(body):
+        parts = re.split(r"(?<=[.!?])\s+", body)
+        body = " ".join(x for x in parts if not _SCAFFOLD_ANY.search(x)).strip()
     if not body:
         return ""
     if len(body) <= limit:
