@@ -278,7 +278,42 @@ print('mean supervised tokens per call: %.1f' % (sup_tokens / max(1, call_tokens
 assert not bad_scaffold, 'narration still supervised in %d windows' % len(bad_scaffold)
 assert call_tokens > 0, 'no tool calls in the labels at all - supervision is on the wrong text'
 print()
-print('ACTION_ONLY OK: every supervised span is action, not narration.')""")
+print('ACTION_ONLY OK: scaffolding is absent from every supervised span.')
+
+# --- NARRATION_CHARS gate -------------------------------------------------------------
+# The v3 adapter was trained with content emptied outright, passed its check, and then looped
+# (FINDINGS 66, 68). NARRATION_CHARS keeps a short tail note instead. The risk specific to
+# that change is that most source narration is PURE scaffolding, so stripping it leaves
+# nothing and the knob is a no-op - which would spend ~4.3 quota-h to retrain the same
+# adapter. The laptop test on one synthetic row kept a note on only 1 of 3 acting turns, so
+# this must be measured on the real corpus BEFORE any GPU time.
+import importlib
+_ct = importlib.import_module('convert_trajectories')
+print()
+print('NARRATION_CHARS =', getattr(_ct, 'NARRATION_CHARS', 'ABSENT'))
+_acting = _notes = _nchars = 0
+for _r in rows:
+    for _m in _r['messages']:
+        if _m.get('role') == 'assistant' and _m.get('tool_calls'):
+            _acting += 1
+            _t = (_m.get('content') or '').strip()
+            if _t:
+                _notes += 1
+                _nchars += len(_t)
+_share = 100.0 * _notes / max(_acting, 1)
+print('acting turns carrying a note : %d of %d (%.1f%%)' % (_notes, _acting, _share))
+print('mean note length where present: %.0f chars' % (_nchars / max(_notes, 1)))
+if getattr(_ct, 'NARRATION_CHARS', 0):
+    # Threshold fixed before the run. Below this the change is not materially different from
+    # the emptied-content corpus the v3 adapter already learned, and the retrain is not worth
+    # the quota - the honest move is then to say so rather than to train and hope.
+    assert _share >= 25.0, (
+        'only %.1f%% of acting turns carry a note; NARRATION_CHARS is close to a no-op on '
+        'this corpus, so retraining would reproduce the v3 adapter' % _share)
+    print('NARRATION gate OK: a material share of acting turns carry a progress note.')
+else:
+    assert _notes == 0, 'NARRATION_CHARS=0 but %d acting turns carry text' % _notes
+    print('NARRATION_CHARS=0: reproducing the emptied-content corpus on purpose.')""")
 
 md("""## 6. Is the tool-call surface the one vLLM will parse?
 

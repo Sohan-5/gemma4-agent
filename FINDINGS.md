@@ -3829,3 +3829,59 @@ adapter.
 as untested - `max_output_tokens` and `thinking_budget` - were tested in FINDINGS 51
 (`GEN_BUDGET='wide'`, v28): 4x the thinking budget produced no more thinking. That lever is
 closed and `GEN_BUDGET` is correctly back at `'base'`.
+
+## 69. Pre-registered: the partial-narration retrain (NARRATION_CHARS = 240)
+
+User decision, Nov 21: retrain with short narration retained, keep the existing baseline as
+the safe Nov 25 entry, and stop the arm if it still loops or stops producing patches.
+
+**The change.** `ACTION_ONLY` no longer empties `content` on an acting turn; it keeps a
+concise note via `short_note()`. Phase scaffolding lines are dropped, whitespace collapsed,
+and the last `NARRATION_CHARS = 240` characters kept, snapped forward to a sentence boundary
+(word boundary if there is no sentence break).
+
+**Taken from the tail, and that is the substantive choice.** The head of these turns is the
+`## Phase N` header and a restatement of the issue - exactly the scaffolding that polluted
+113 of 400 windows. The sentences immediately before the call are where intent sits ("the
+grep showed codes.py line 12 holds 425, now read that region before editing"). Front
+truncation would have kept the junk and dropped the signal.
+
+**Why this specific intervention.** FINDINGS 68: the v3 adapter's extra calls trigger the
+harness's context compaction 3.4 times per task against 0.4 for no adapter, compaction
+discards what has been tried, and the first call after one duplicates 69% of the time against
+44% otherwise. Compaction is harness-set and not submission-configurable, so the only
+quantity we control is what the turn itself carries. A short in-turn note is the cheapest
+thing that could survive a compaction boundary.
+
+**Pre-registered stop rule, fixed before the spend.**
+
+*Free CPU gate first, and no GPU time until it passes.* The specific risk is that source
+narration is mostly pure scaffolding, so stripping it leaves nothing and the knob is a no-op
+that retrains the v3 adapter at full price. The laptop test on a synthetic row kept a note on
+only 1 of 3 acting turns, which is exactly the warning. So `gemma4-maskcheck` section 5b now
+asserts, on the real corpus:
+
+- scaffolding absent from every supervised span (unchanged), and
+- **at least 25% of acting turns carry a non-empty note**, with the share and mean length
+  printed.
+
+Below 25% the corpus is not materially different from the emptied-content one and the retrain
+does not happen.
+
+*Then the 8-task probe, same 8 tasks, same paired baselines.* PASS requires **both**:
+
+1. **patch produced >= 7 of 8** - must not regress from the v3 adapter's 7/8, and
+2. **identical repeats <= 6.0 per task** - down from v3's 17.8, against 1.2 for no adapter.
+   Measured as repeats per task, not as a rate: FINDINGS 67 records a rate falling 48.5% ->
+   34.6% purely because the denominator grew while absolute repeats barely moved.
+
+Reported alongside, not deciding: compactions per task (v3: 3.4, no adapter: 0.4), calls per
+task (v3: 33.9, no adapter: 8.4), touched-gold, resolved. Resolve rate at n=8 remains
+explicitly not a criterion in either direction.
+
+**If either condition fails, lever 2 closes.** Not retried at a larger `N_KEEP`, not retried
+at another `NARRATION_CHARS`. Two adapters produced nothing, a third produced patches but
+looped, and a fourth that still loops is a mechanism this corpus cannot teach around.
+
+**The baseline is untouched.** `submission/` stays at prompt `cb9506`, the config that scored
+0.06, and no part of this arm writes to it. The Nov 25 entry does not depend on this run.

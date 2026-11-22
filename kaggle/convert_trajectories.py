@@ -60,6 +60,56 @@ DROP_CALLS = {"think"}
 # and the manipulation check for the arm is tool calls per task - not resolve rate.
 ACTION_ONLY = True
 
+# NARRATION_CHARS: how much narration an ACTING turn keeps. 0 reproduces the original
+# ACTION_ONLY behaviour (content emptied entirely), which is what trained the v3 adapter.
+#
+# Why this exists. That adapter PASSED its manipulation check - 7/8 patches where the two
+# previous adapters produced 0/8 - and then looped: 17.8 byte-identical repeated calls per
+# task against 1.2 for no adapter, 33.9 calls/task against 8.4 (FINDINGS 66). FINDINGS 68
+# traced the mechanism: more calls trigger the harness's context compaction (3.4 times per
+# task against 0.4), compaction discards the record of what has already been tried, and the
+# model re-issues a call it already made. Compaction is set by the harness and is not
+# submission-configurable, so the only quantity we control is what the turn itself carries.
+#
+# Emptying `content` removed the narration wholesale. Some of it was scaffolding - the
+# `## Phase N` headers that polluted 113 of 400 windows - but some of it was the only
+# in-turn record of what had been done. This keeps a short note and drops the scaffolding.
+#
+# Taken from the TAIL, not the head, and that is the substantive choice here. The head of
+# these turns is the phase header and a restatement of the issue; the sentences immediately
+# before the call are where the intent sits ("now check X", "that failed, try Y"). Truncating
+# from the front would keep precisely the scaffolding this corpus was cleaned of.
+NARRATION_CHARS = 240
+
+_SCAFFOLD_LINE = re.compile(r'^\s*(#{1,6}\s|\*\*Phase\s|Phase\s+[0-9]+\s*[.:])')
+
+
+def short_note(content, limit=None):
+    """A concise progress note from an acting turn's narration, or '' if nothing survives.
+
+    Drops phase scaffolding, collapses whitespace, and returns the LAST `limit` characters
+    snapped forward to a sentence boundary where one is available, else a word boundary, so
+    the note never begins mid-word.
+    """
+    limit = NARRATION_CHARS if limit is None else limit
+    if not limit or not content:
+        return ""
+    body = " ".join(l.strip() for l in str(content).splitlines()
+                    if l.strip() and not _SCAFFOLD_LINE.match(l))
+    body = re.sub(r"\s+", " ", body).strip()
+    if not body:
+        return ""
+    if len(body) <= limit:
+        return body
+    tail = body[-limit:]
+    # Prefer starting at a sentence boundary inside the tail; fall back to a word boundary.
+    m = re.search(r"(?<=[.!?])\s+(\S)", tail)
+    if m and len(tail) - m.start(1) >= limit // 3:
+        return tail[m.start(1):].strip()
+    sp = tail.find(" ")
+    return tail[sp + 1:].strip() if sp != -1 else tail.strip()
+
+
 # DROP_SILENT_TURNS also removes assistant turns that make no call at all.
 #
 # Kept separate and OFF by default, deliberately. I turned this on once already, on the
@@ -364,8 +414,12 @@ def convert_trajectory(row, system_prompt):
 
         content = rw(m.get("content") or "")
         if kept:
+            if ACTION_ONLY:
+                kept_text = short_note(content)
+            else:
+                kept_text = content
             out.append({"role": "assistant",
-                        "content": "" if ACTION_ONLY else content,
+                        "content": kept_text,
                         "tool_calls": [k[0] for k in kept]})
             out.extend(k[1] for k in kept if k[1] is not None)
         elif content.strip() and not calls and not DROP_SILENT_TURNS:

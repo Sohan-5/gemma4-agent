@@ -12,10 +12,12 @@ quota. This is the part that can be checked here.
 
   python -I kaggle/test_action_only.py
 """
-import json, sys, pathlib
+import json, re, sys, pathlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import convert_trajectories as C
+
+SCAFFOLD = re.compile(r'##+\s*Phase|\*\*Phase\s|Phase\s+[0-9]+\s*[.:]')
 
 PHASE = '## Phase 1. READING: Understanding the Problem\n\nThe user wants me to fix a bug.'
 
@@ -60,9 +62,28 @@ def main():
 
     if len(acting) != 3:
         fails.append('expected 3 acting turns, got %d' % len(acting))
-    for m in acting:
-        if m.get('content'):
-            fails.append('acting turn still carries content: %r' % m['content'][:60])
+
+    # NARRATION_CHARS = 0 is the old behaviour: acting turns carry nothing. Above 0 they must
+    # carry a SHORT, SCAFFOLDING-FREE note. Checking only "content is empty" would pass
+    # vacuously the moment the knob is turned on, which is the FINDINGS 58 failure.
+    if C.NARRATION_CHARS:
+        with_note = [m for m in acting if (m.get('content') or '').strip()]
+        if not with_note:
+            fails.append('NARRATION_CHARS=%d but no acting turn carries a note'
+                         % C.NARRATION_CHARS)
+        for m in acting:
+            t = m.get('content') or ''
+            if len(t) > C.NARRATION_CHARS:
+                fails.append('note is %d chars, over NARRATION_CHARS=%d: %r'
+                             % (len(t), C.NARRATION_CHARS, t[:60]))
+            if SCAFFOLD.search(t):
+                fails.append('scaffolding survived into a kept note: %r' % t[:80])
+            if t and t != t.strip():
+                fails.append('note is not stripped: %r' % t[:60])
+    else:
+        for m in acting:
+            if m.get('content'):
+                fails.append('acting turn still carries content: %r' % m['content'][:60])
 
     # A no-call turn survives unless DROP_SILENT_TURNS is on. This assertion was briefly
     # inverted on the strength of a maskcheck figure measured against data the change had
@@ -84,11 +105,12 @@ def main():
     if args.get('new_string') != '425: ("too_early",),':
         fails.append('edit_file new_string mangled: %r' % (args.get('new_string'),))
 
-    # No narration may reach a supervised acting turn by any route.
+    # Phase SCAFFOLDING may never reach a supervised acting turn, whether or not a note is
+    # kept. The note itself is allowed; the headers are not.
     blob = json.dumps(acting)
-    for needle in ('## Phase', 'Phase 1', 'Phase 3', 'Phase 5'):
+    for needle in ('## Phase', 'Phase 1.', 'Phase 3.', 'Phase 5.'):
         if needle in blob:
-            fails.append('narration %r leaked into an acting turn' % needle)
+            fails.append('scaffolding %r leaked into an acting turn' % needle)
 
     problems = C.check_messages(msgs)
     if problems:
@@ -99,8 +121,14 @@ def main():
         for f in fails:
             print('FAIL:', f)
         raise SystemExit(1)
-    print('PASS: acting turns carry the call and no narration; arguments intact; '
-          'no-call turns follow DROP_SILENT_TURNS; structure clean.')
+    notes = [(m.get('content') or '') for m in acting]
+    print('notes kept on acting turns: %d of %d, mean %d chars (NARRATION_CHARS=%d)'
+          % (sum(1 for t in notes if t.strip()), len(notes),
+             sum(len(t) for t in notes) / max(len(notes), 1), C.NARRATION_CHARS))
+    for t in notes:
+        print('   note: %r' % (t[:90] or '(empty)'))
+    print('PASS: acting turns carry the call; notes are short and scaffolding-free; '
+          'arguments intact; no-call turns follow DROP_SILENT_TURNS; structure clean.')
 
 
 if __name__ == '__main__':
