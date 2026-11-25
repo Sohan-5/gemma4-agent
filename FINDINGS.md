@@ -3958,3 +3958,87 @@ with the chunked loss, `STOP_AFTER = 40`, `N_KEEP = 544`; estimated **~2.2 h wal
 quota-h** (estimate: 320 windows x 9.1k tokens at the measured 370 tok/s). The FINDINGS 69
 stop rule is unchanged and still decides: patch produced >= 7 of 8 **and** identical repeats
 <= 6.0 per task, or lever 2 closes.
+
+## 71. Five of six training pushes died in the check, not the training. 1.6 quota-h.
+
+Section 70 ends predicting that v5 would train. It did not. Nor did v6, v7, v8 or v9. All
+five failed inside the equivalence check that section 70 added, and v10 - identical training
+code - then ran to completion. The failures were in the *instrument*, not in the thing being
+measured, and the pattern across them is the finding.
+
+| run | what fired | measured | quota |
+| --- | --- | --- | --- |
+| v5 | equivalence check | gradient 2.84e-01 | ~0.5 h |
+| v6 | equivalence check, **different implementation** | 2.79e-01 | ~0.3 h |
+| v7 | the new control | floor 1.36e-02 vs my 1e-6 bar | ~0.2 h |
+| v8 | the one-shot **reference** OOMed | control 1.38e-02, anchor 1.47e-02 PASS | ~0.3 h |
+| v9 | the boundary test OOMed | control 1.54e-02, anchor 1.46e-02 PASS | ~0.3 h |
+| v10 | nothing - trained | control 1.53e-02, anchor 1.53e-02 PASS | 4.35 h |
+
+**A comparison between two runs means nothing until the comparison of one run with itself is
+shown to be zero.** v5's detach/re-backward path reported 2.84e-01 and I concluded it was
+broken, rewrote it as one checkpointed graph, and v6 reported 2.79e-01. Two unrelated
+implementations cannot be wrong by the same amount against a correct reference, so the
+reference was at fault. `LORA_DROPOUT = 0.05` with `model.train()` and zero-initialised
+`lora_B` fits exactly: the LoRA branch contributes nothing to the forward while `lora_B = 0`,
+so the **loss is identical under any dropout mask** - both runs matched to six decimals,
+which I read as the forward being fine - while the gradient w.r.t. `A` and `B` depends on
+which inputs were dropped. For p = 0.05 two independent masks differ by about
+`sqrt(2p/(1-p))` = 0.32, against 0.279 and 0.284 measured. **This retracts the v5 diagnosis:
+that path was most likely never broken.** The one-graph version stays because it is simpler,
+not because it fixed anything.
+
+**Three thresholds in a row were chosen rather than measured, and each cost a kernel.**
+- `1e-6` for the control. With dropout off the one-shot path still differs from itself by
+  1.36e-02 (v7), reproduced at 1.38e-02, 1.54e-02 and 1.53e-02. The loss is bit-identical
+  (1.445655 twice), so this is nondeterministic reduction order in the backward over a w4a16
+  base in bf16 across four devices. Real and irreducible. `GRAD_TOL` is now 5e-2, justified
+  by two bracketing measurements: the floor at 1.4e-02 and dropout-on at 2.8e-01.
+- `ONE_SHOT_CAP = 1200`. v8 picked the largest window under the cap and handed it to the
+  one-shot path - **the path whose memory cliff the change exists to remove**. It OOMed 442
+  MiB short. Asking the code you are replacing to be the yardstick for the case it cannot
+  handle is not a test, it is a contradiction.
+- an absolute `1e-6` loss tolerance in `test_chunk.py`, against a measured fp32
+  summation-order spread of 7.6e-07 relative. Four reported failures were float arithmetic.
+
+**Every OOM today landed on GPU 1, and that is structural.** `device_map='auto'` puts most
+decoded layers on that card and leaves under a gigabyte of headroom: v9 died asking for
+**196 MiB with 21.97 of 22.03 GiB already in use**. The card is full *before* the allocation.
+So v4's 278 skipped windows, v8's reference and v9's boundary test are one fact, not three.
+
+**Section 70's closing claim was wrong.** It argued an in-notebook check "is a stronger test
+than a CPU mock and costs seconds of GPU". It cost five kernels and ~1.6 quota-h, and the
+property it was chasing - whether *where* the chunk boundaries fall changes the loss or the
+gradient - is about slicing and summation. It has nothing to do with Gemma, quantization or
+the device map. Installing CPU torch on the laptop (first time this project has had it) and
+writing `kaggle/test_chunk.py` answered it exactly, in seconds, for free:
+
+```
+anchor    1 / 7 / 191 / 192 / 193 / 581 supervised   gradient 0.0e+00 -> 5.1e-08
+boundary  chunk 1 / 7 / 64 / 192 / 1920              agree to 5.1e-07
+scale     0.25 vs 1.0 x 0.25                         exact
+control   wrong denominator (4.74e-03 shift)         CAUGHT
+```
+
+The suite extracts the real function text from `build_train_nb.py` by regex rather than
+retyping it, so it tests what the kernel ships - the FINDINGS 25 seam discipline. The last
+line is the one that makes the other three mean anything: a suite that cannot fail is not
+evidence.
+
+**What belongs on which machine, going forward.** The anchor - one chunk against one-shot on
+the real model, 1.53e-02 against a 1.53e-02 floor - needs the real weights and stays in the
+notebook. Everything about arithmetic, slicing, summation and span-finding goes on CPU. The
+repeated error in this stretch was not the chunking; it was reaching for a 4xL4 to answer
+questions that did not need one, and trusting each new test before showing it could
+discriminate.
+
+**v10, measured.** 40 of 40 steps, 2.91M tokens, 130.5 min at 372 tok/s, **0 windows skipped
+for OOM** against v4's 278. Loss first-40 3.2700 -> last-40 0.8118. Adapter 516 tensors,
+69.8 MB, `lora_B max abs 0.001862`, sha256 `e474397e9b1fe37f` - now pinned in `build_nb.py`
+so the probe aborts rather than silently measuring v4's crippled adapter. 4.35 quota-h.
+
+For reference, measured in the same log: all 2,684 windows (24.56M tokens) would be **36.7
+quota-h**, more than a week's entire allowance. `N_KEEP = 544` is not a convenience.
+
+The FINDINGS 69 stop rule is unchanged and still decides: patch produced >= 7 of 8 **and**
+identical repeats <= 6.0 per task, or lever 2 closes.
