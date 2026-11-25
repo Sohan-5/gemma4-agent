@@ -564,19 +564,11 @@ assert _nsup[_big] > LOGIT_CHUNK, (
     'no affordable window crosses a chunk boundary (largest %d positions vs LOGIT_CHUNK '
     '%d), so this check cannot exercise chunking' % (_nsup[_big], LOGIT_CHUNK))
 
-def _equiv(j, label):
-    ids, lab = examples[j][0], examples[j][1]
-    opt.zero_grad(set_to_none=True)
-    l1, n1 = supervised_loss(ids, lab)
-    l1.backward()
-    g1 = [p.grad.detach().float().clone() if p.grad is not None else None for p in trainable]
-    v1 = l1.item()
-    del l1
-    opt.zero_grad(set_to_none=True)
-    torch.cuda.empty_cache()
-    v2, n2 = supervised_backward(ids, lab, 1.0)
-    g2 = [p.grad.detach().float().clone() if p.grad is not None else None for p in trainable]
-    opt.zero_grad(set_to_none=True)
+def _grads():
+    return [p.grad.detach().float().clone() if p.grad is not None else None
+            for p in trainable]
+
+def _reldiff(g1, g2):
     num = den = 0.0
     for a, b in zip(g1, g2):
         if a is None or b is None:
@@ -584,21 +576,62 @@ def _equiv(j, label):
             continue
         num += (a - b.to(a.device)).pow(2).sum().item()
         den += a.pow(2).sum().item()
-    rel = (num ** 0.5) / max(den ** 0.5, 1e-12)
-    chunks = (n1 + LOGIT_CHUNK - 1) // LOGIT_CHUNK
-    print(f'{label}: window {j}, {len(ids)} tokens, {n1} supervised positions, '
-          f'{chunks} chunk(s)')
-    print(f'  loss one-shot {v1:.6f} | chunked {v2:.6f}')
-    print(f'  gradient relative L2 difference: {rel:.2e}', flush=True)
-    assert n1 == n2, 'the two paths supervised different numbers of positions'
-    assert abs(v1 - v2) < 1e-3, 'chunked loss differs from one-shot loss'
-    assert rel < 5e-2, ('chunked gradient differs from one-shot by %.2e relative L2; the '
-                        'chunked path is wrong, do not train on it' % rel)
-    del g1, g2
-    torch.cuda.empty_cache()
+    return (num ** 0.5) / max(den ** 0.5, 1e-12)
 
-_equiv(_small, 'single-chunk check')
-_equiv(_big, 'multi-chunk check')
+def _run(j, chunked):
+    ids, lab = examples[j][0], examples[j][1]
+    opt.zero_grad(set_to_none=True)
+    if chunked:
+        v, n = supervised_backward(ids, lab, 1.0)
+    else:
+        l, n = supervised_loss(ids, lab)
+        l.backward()
+        v = l.item()
+        del l
+    g = _grads()
+    opt.zero_grad(set_to_none=True)
+    torch.cuda.empty_cache()
+    return v, n, g
+
+# LoRA dropout is ON in training mode, and with lora_B zero-initialised it leaves the loss
+# identical while changing the gradient - so two passes disagree for reasons that have
+# nothing to do with chunking. Compare with it off, then restore.
+_was_training = model.training
+model.eval()
+try:
+    # CONTROL FIRST. The one-shot path against itself. If this is not ~0 the comparison
+    # below cannot distinguish a real difference from run-to-run noise, and a PASS would
+    # mean nothing. v5 and v6 both failed on 2.8e-01 with no control to say whether that
+    # number was about the code at all.
+    _c1 = _run(_small, False)
+    _c2 = _run(_small, False)
+    _ctl = _reldiff(_c1[2], _c2[2])
+    print(f'control (one-shot vs itself, dropout off): {_ctl:.2e}'
+          f'   loss {_c1[0]:.6f} / {_c2[0]:.6f}', flush=True)
+    assert _ctl < 1e-6, (
+        'the one-shot path differs from ITSELF by %.2e relative L2, so this check cannot '
+        'measure the chunked path at all' % _ctl)
+    del _c1, _c2
+
+    for _j, _label in ((_small, 'single-chunk check'), (_big, 'multi-chunk check')):
+        _v1, _n1, _g1 = _run(_j, False)
+        _v2, _n2, _g2 = _run(_j, True)
+        _rel = _reldiff(_g1, _g2)
+        _ch = (_n1 + LOGIT_CHUNK - 1) // LOGIT_CHUNK
+        print(f'{_label}: window {_j}, {len(examples[_j][0])} tokens, {_n1} supervised '
+              f'positions, {_ch} chunk(s)')
+        print(f'  loss one-shot {_v1:.6f} | chunked {_v2:.6f}')
+        print(f'  gradient relative L2 difference: {_rel:.2e}', flush=True)
+        assert _n1 == _n2, 'the two paths supervised different numbers of positions'
+        assert abs(_v1 - _v2) < 1e-3, 'chunked loss differs from one-shot loss'
+        assert _rel < 5e-2, ('chunked gradient differs from one-shot by %.2e relative L2; '
+                             'the chunked path is wrong, do not train on it' % _rel)
+        del _g1, _g2
+        torch.cuda.empty_cache()
+finally:
+    if _was_training:
+        model.train()
+assert model.training, 'the model must be back in training mode before the loop'
 t0 = time.time()        # the check is not training time; do not let it skew tok/s
 
 for k, idx in enumerate(order):
