@@ -3885,3 +3885,76 @@ looped, and a fourth that still loops is a mechanism this corpus cannot teach ar
 
 **The baseline is untouched.** `submission/` stays at prompt `cb9506`, the config that scored
 0.06, and no part of this arm writes to it. The Nov 25 entry does not depend on this run.
+
+
+## 70. The OOM cliff is supervised positions x vocabulary, not sequence length. 3.15 quota-h.
+
+train-ao v4 ran the partial-narration corpus to completion and **saved a usable adapter**,
+but **skipped 278 of its 544 windows** on CUDA OOM - 51% of the corpus never trained.
+
+Measured, from the v4 log:
+
+| | v3 (ACTION_ONLY) | v4 (notes, NARRATION_CHARS=240) |
+| --- | --- | --- |
+| windows | 544 | 544 |
+| tokens | 4.21M | 4.95M (+18%) |
+| mean tokens/window | 7.7k | 9.1k |
+| supervised share | 22.7% | 24.9% |
+| windows skipped for OOM | 0 | **278** |
+| optimizer steps reached | 68 | 29 of a 40 cap |
+| loss | 1.68 -> 0.39 | 5.09 -> 0.84 (step 25) |
+
+**Every skipped window was >= 6,679 tokens and every window below that trained.** That is
+not randomness, and it is not a long-tail outlier: it is a threshold.
+
+**The mechanism, by arithmetic.** The loss gathers logits only at supervised positions -
+already the fix for passing `labels=`, which materialises them for every token. But the
+gathered tensor is `len(sel) x 262,144`, and `.float()` makes it fp32:
+
+- v3, 7.7k tokens at 22.7%: ~1,750 positions = **1.8 GB**, fits in the headroom.
+- v4, 9.1k tokens at 24.9%: ~2,500 positions = **2.6 GB**, and backward needs it again.
+
+2 x 2.6 GB is **5.2 GB**, against the **5.74 GiB** v2 died asking for with 4.07 GiB free.
+The numbers line up, which makes this an explanation rather than a story.
+
+**FINDINGS 61 was wrong in the way that mattered.** It called v2's death "a single
+near-`MAX_SEQ` window" and noted the window was 10,600 tokens against a 14,336 cap, then
+left the cause unidentified. The length was never the quantity; *supervised positions x
+vocabulary* is. The span-coverage fix (FINDINGS 69) did not create this cliff - it pushed
+the corpus over one that had been there the whole time, which is precisely why v3 trained
+clean and v4 did not. A 10x coverage increase is a 10x increase in the thing that OOMs.
+
+**The guard worked and was still not enough.** `CKPT_EVERY` and the reactive OOM skip meant
+v4 ended with a saved, format-valid adapter instead of v2's total loss - that part of
+FINDINGS 61 held. But a guard that *drops* the offending work converts a crash into a
+silent sampling bias: v4's adapter is trained only on the short half of the corpus, and
+nothing in the log would have flagged that if the skip count had not been printed. A
+reactive guard protects the run; it does not protect the measurement.
+
+**The fix: bound the logits tensor instead of dropping the window.** Chunk the head pass at
+`LOGIT_CHUNK = 384` positions - run the trunk once, detach its supervised hidden states for
+the head pass so each chunk's backward frees its own logits, then push the accumulated
+gradient through the trunk in one backward. Peak is **0.40 GB whatever the window length**,
+and the arithmetic is unchanged (per-chunk cross-entropy with `reduction='sum'`, one divide
+by the total count at the end).
+
+**Verification, where it can actually be done.** There is no torch on this laptop, so the
+gradient cannot be checked here - the lesson of `test_spans.py` is that code which only ever
+executes on Kaggle gets its bugs found by the GPU bill. So the check runs *inside the
+notebook*, before the loop, on the shortest real window: both paths, same model, same device
+map, asserting identical supervised counts, loss within 1e-3, and gradient relative L2 below
+5e-2. A chunked backward computing the wrong gradient would otherwise produce a plausible
+loss curve and a worthless adapter. This is a stronger test than a CPU mock and costs
+seconds of GPU.
+
+**Also reset before the probe: `FREQ_PENALTY` 0.5 -> 0.0.** It was left at 0.5 after the
+lever closed in FINDINGS 67. Running the v5 probe with it would have reproduced the
+0-applied-of-38 `edit_file` collapse, returned 0/8 patches, and read as the adapter failing
+the pre-registered rule. A closed lever's setting left live in the builder is a seam of the
+FINDINGS 25 family: the config measured would not have been the config the verdict named.
+
+**Cost and state.** v4: 3.15 quota-h for a biased adapter and a diagnosed cliff. v5 pushed
+with the chunked loss, `STOP_AFTER = 40`, `N_KEEP = 544`; estimated **~2.2 h wall, ~4.4
+quota-h** (estimate: 320 windows x 9.1k tokens at the measured 370 tok/s). The FINDINGS 69
+stop rule is unchanged and still decides: patch produced >= 7 of 8 **and** identical repeats
+<= 6.0 per task, or lever 2 closes.

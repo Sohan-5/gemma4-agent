@@ -68,7 +68,20 @@ NO_REPRO   = False       # drop step 4 (write a repro script to /tmp and see it 
                          # tasks, producing a patch in 6 of 32 against the base model's 28
                          # (McNemar p = 3e-06). Files in /tmp never enter the patch. This flag
                          # makes that an arm instead of an argument - see FINDINGS 14.
-FREQ_PENALTY = 0.5       # frequency_penalty added to configs/sampling.yaml; 0.0 = absent.
+FREQ_PENALTY = 0.0       # frequency_penalty added to configs/sampling.yaml; 0.0 = absent.
+                         # CLOSED AT 0.5, AND MUST STAY 0.0 (FINDINGS 67). The penalty did
+                         # reduce repeats, and broke the agent doing it: edit_file went from
+                         # 7 applied of 13 to 0 applied of 38. `edit_file` matches old_string
+                         # character-for-character against text the model has just read, and
+                         # a frequency penalty lowers exactly those tokens BECAUSE they just
+                         # appeared, so the rejected strings came back with markdown-escaped
+                         # underscores, injected regex fragments and super_len -> super_Len.
+                         # It fails silently as "old_string not found", and 0/8 tasks produced
+                         # a patch. Generalizes: any harness that edits by exact string match
+                         # should be expected to break under frequency or presence penalties.
+                         # Left at 0.5 after that probe; set back here before the v5 adapter
+                         # probe, where leaving it would have reproduced the collapse and been
+                         # read as the adapter's failure.
                          # Targets the loop measured in FINDINGS 66: the ACTION_ONLY adapter
                          # repeats a byte-identical call on 48.5% of its calls, against 2.7%
                          # for no adapter on the same 8 tasks, and fastapi_11355 issued the
