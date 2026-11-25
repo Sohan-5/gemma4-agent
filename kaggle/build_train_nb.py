@@ -70,8 +70,8 @@ LR           = 1e-4
 EPOCHS       = 1
 ACCUM        = 8         # effective batch; per-device batch is 1 at this sequence length
 MAX_SEQ      = 14336     # the harness's compaction threshold
-LOGIT_CHUNK  = 384       # supervised positions per head call. The logits tensor, not
-                         # the sequence, is what OOMs: 384 x 262,144 fp32 is 0.40 GB
+LOGIT_CHUNK  = 192       # supervised positions per head call. The logits tensor, not
+                         # the sequence, is what OOMs: 192 x 262,144 fp32 is 0.20 GB
                          # whatever the window length. v4 skipped 278 of 544 windows
                          # without this, all of them >= 6,679 tokens.
 WARMUP       = 20
@@ -521,7 +521,7 @@ def _chunk_ce(hc, yc):
     lg = head(hc)
     return F.cross_entropy(lg.float(), yc.to(lg.device), reduction='sum')
 
-def supervised_backward(ids, lab, scale):
+def supervised_backward(ids, lab, scale, chunk=None):
     \"\"\"Same loss and gradient as supervised_loss, with the logits tensor bounded.
 
     ONE autograd graph, one backward. Each chunk's cross-entropy runs under gradient
@@ -536,10 +536,10 @@ def supervised_backward(ids, lab, scale):
     \"\"\"
     hs, y = _trunk(ids, lab)
     n = y.numel()
+    k = chunk or LOGIT_CHUNK
     total = None
-    for c in range(0, n, LOGIT_CHUNK):
-        cl = ckpt(_chunk_ce, hs[c:c + LOGIT_CHUNK], y[c:c + LOGIT_CHUNK],
-                  use_reentrant=False)
+    for c in range(0, n, k):
+        cl = ckpt(_chunk_ce, hs[c:c + k], y[c:c + k], use_reentrant=False)
         total = cl if total is None else total + cl
     loss = total / n
     (loss * scale).backward()
@@ -550,21 +550,30 @@ def supervised_backward(ids, lab, scale):
 # both paths are compared here on the real model and the real device map: identical loss,
 # and identical gradient on the trainable parameters to bf16 tolerance.
 #
-# Two windows, both of which must pass. v5's check used the SHORTEST window only - 33
-# supervised positions against LOGIT_CHUNK, so a single chunk - and could not have
-# validated the chunk loop at all. ONE_SHOT_CAP keeps the reference path from OOMing on
-# exactly what is being fixed: fp32 logits plus backward is ~2.1 MB per supervised
-# position at this vocabulary.
-ONE_SHOT_CAP = 1200
+# Three parts, all of which must pass:
+#   control    - one-shot against ITSELF, dropout off, to measure the noise floor. Without
+#                it v5 and v6 both read LoRA dropout (2.8e-01) as a chunking bug.
+#   anchor     - one chunk against one-shot, on a window one-shot can afford. Absolute
+#                correctness. v5's check used the shortest window and stopped here, so it
+#                never tested the chunk loop at all.
+#   boundaries - the same window at two chunk sizes. v8 tried to use one-shot as the
+#                reference for a long window and the REFERENCE OOMed, 442 MiB short: it is
+#                the path whose memory cliff this change removes, so it cannot be the
+#                yardstick for the case that OOMs. Comparing chunked against chunked needs
+#                no such tensor and tests the thing that actually varies.
 GRAD_TOL = 5e-2          # a wrong gradient is O(1); the measured floor is
-                         # 1.4e-02 (v7). This sits between them.
+                         # 1.4e-02 (v7, reproduced 1.38e-02 in v8). Between them.
+BOUNDARY_CHUNK = 64      # second chunk size for the boundary test
 _nsup = [sum(1 for v in e[1] if v != -100) for e in examples]
 _small = min(range(len(examples)), key=lambda j: _nsup[j])
-_afford = [j for j in range(len(examples)) if _nsup[j] <= ONE_SHOT_CAP]
-_big = max(_afford, key=lambda j: _nsup[j]) if _afford else _small
-assert _nsup[_big] > LOGIT_CHUNK, (
-    'no affordable window crosses a chunk boundary (largest %d positions vs LOGIT_CHUNK '
-    '%d), so this check cannot exercise chunking' % (_nsup[_big], LOGIT_CHUNK))
+# The boundary test runs the chunked path twice, so there is no one-shot cap to respect;
+# pick the SHORTEST window that still crosses a boundary, for the fewest trunk
+# activations. v8 died selecting the LARGEST affordable window and handing it to
+# one-shot, which is the path that cannot afford it.
+_cross = [j for j in range(len(examples)) if _nsup[j] > LOGIT_CHUNK]
+assert _cross, ('no window has more than LOGIT_CHUNK=%d supervised positions, so the '
+                'boundary test cannot exercise chunking' % LOGIT_CHUNK)
+_big = min(_cross, key=lambda j: len(examples[j][0]))
 
 def _grads():
     return [p.grad.detach().float().clone() if p.grad is not None else None
@@ -623,22 +632,47 @@ try:
     print(f'  tolerance for the chunked comparison: {_bar:.2e}', flush=True)
     del _c1, _c2
 
-    for _j, _label in ((_small, 'single-chunk check'), (_big, 'multi-chunk check')):
-        _v1, _n1, _g1 = _run(_j, False)
-        _v2, _n2, _g2 = _run(_j, True)
-        _rel = _reldiff(_g1, _g2)
-        _ch = (_n1 + LOGIT_CHUNK - 1) // LOGIT_CHUNK
-        print(f'{_label}: window {_j}, {len(examples[_j][0])} tokens, {_n1} supervised '
-              f'positions, {_ch} chunk(s)')
-        print(f'  loss one-shot {_v1:.6f} | chunked {_v2:.6f}')
-        print(f'  gradient relative L2 difference: {_rel:.2e}', flush=True)
-        assert _n1 == _n2, 'the two paths supervised different numbers of positions'
-        assert abs(_v1 - _v2) < 1e-3, 'chunked loss differs from one-shot loss'
-        assert _rel < _bar, ('chunked gradient differs from one-shot by %.2e relative L2, '
-                             'against a %.2e bar (3x the measured floor); the chunked path '
-                             'is wrong, do not train on it' % (_rel, _bar))
-        del _g1, _g2
-        torch.cuda.empty_cache()
+    # ANCHOR: one chunk against one-shot, on a window one-shot can afford. Establishes
+    # that the chunked path computes the right gradient at all.
+    _v1, _n1, _g1 = _run(_small, False)
+    _v2, _n2, _g2 = _run(_small, True)
+    _rel = _reldiff(_g1, _g2)
+    print(f'anchor (1 chunk vs one-shot): window {_small}, {len(examples[_small][0])} '
+          f'tokens, {_n1} supervised positions')
+    print(f'  loss one-shot {_v1:.6f} | chunked {_v2:.6f}')
+    print(f'  gradient relative L2 difference: {_rel:.2e}', flush=True)
+    assert _n1 == _n2, 'the two paths supervised different numbers of positions'
+    assert abs(_v1 - _v2) < 1e-3, 'chunked loss differs from one-shot loss'
+    assert _rel < _bar, ('chunked gradient differs from one-shot by %.2e relative L2, '
+                         'against a %.2e bar; the chunked path is wrong, do not train on it'
+                         % (_rel, _bar))
+    del _g1, _g2
+    torch.cuda.empty_cache()
+
+    # BOUNDARIES: the same window at two chunk sizes. If where the boundaries fall changes
+    # the gradient, the loop is wrong - and this needs no one-shot tensor, so it runs on a
+    # window that would OOM the reference.
+    _ids, _lab = examples[_big][0], examples[_big][1]
+    opt.zero_grad(set_to_none=True)
+    _b1, _m1 = supervised_backward(_ids, _lab, 1.0)
+    _gb1 = _grads()
+    opt.zero_grad(set_to_none=True)
+    torch.cuda.empty_cache()
+    _b2, _m2 = supervised_backward(_ids, _lab, 1.0, chunk=BOUNDARY_CHUNK)
+    _gb2 = _grads()
+    opt.zero_grad(set_to_none=True)
+    _relb = _reldiff(_gb1, _gb2)
+    print(f'boundaries ({LOGIT_CHUNK} vs {BOUNDARY_CHUNK} per chunk): window {_big}, '
+          f'{len(_ids)} tokens, {_m1} supervised positions, '
+          f'{-(-_m1 // LOGIT_CHUNK)} vs {-(-_m1 // BOUNDARY_CHUNK)} chunks')
+    print(f'  loss {_b1:.6f} | {_b2:.6f}')
+    print(f'  gradient relative L2 difference: {_relb:.2e}', flush=True)
+    assert _m1 > LOGIT_CHUNK, 'the boundary test window does not cross a chunk boundary'
+    assert abs(_b1 - _b2) < 1e-3, 'chunk size changed the loss'
+    assert _relb < _bar, ('chunk size changed the gradient by %.2e relative L2 against a '
+                          '%.2e bar; the chunk loop mishandles its boundaries' % (_relb, _bar))
+    del _gb1, _gb2
+    torch.cuda.empty_cache()
 finally:
     if _was_training:
         model.train()
