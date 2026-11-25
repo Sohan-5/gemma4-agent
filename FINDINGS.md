@@ -4042,3 +4042,86 @@ quota-h**, more than a week's entire allowance. `N_KEEP = 544` is not a convenie
 
 The FINDINGS 69 stop rule is unchanged and still decides: patch produced >= 7 of 8 **and**
 identical repeats <= 6.0 per task, or lever 2 closes.
+
+## 72. Partial narration made the looping WORSE. Lever 2 closes. ~1.1 quota-h.
+
+The probe pre-registered in FINDINGS 69 ran against v10's adapter, sha `e474397e9b1fe37f`,
+confirmed in the probe log *before* any result was read. Both conditions fail, and not
+narrowly.
+
+| pre-registered condition | required | **v10 measured** | v3 adapter | no adapter |
+| --- | --- | --- | --- | --- |
+| patch produced | >= 7 of 8 | **0 of 8** | 0 of 8 | 8 of 8 |
+| identical repeats / task | <= 6.0 | **28.5** | 17.8 | 1.2 |
+
+**VERDICT: FAIL on both. Per the pre-registration, lever 2 closes** - not retried at a
+larger `N_KEEP`, not at another `NARRATION_CHARS`.
+
+**Preserving short progress notes did not reduce the looping; it raised it,** from 17.8
+repeats per task to 28.5, against 1.2 for the base model. The hypothesis in FINDINGS 69 was
+that stripping reasoning text entirely had destroyed the model's only record of what it had
+already tried, so a loop was the predictable result and a short note would restore it. The
+mechanism was plausible and the prediction was wrong in the direction that matters: more
+narration, more repetition.
+
+**The decisive number is one the stop rule did not even ask for: `edit_file` was called 0
+times in 8 tasks.** Seven of the eight also made **0** `read_file` calls. This is not an
+adapter that finds the wrong place, or patches the right place wrongly - the bands that
+dominate every other run we have. It never reached the point of looking inside a file.
+
+| task | calls | distinct | edit_file | read_file | the repeated call |
+| --- | --- | --- | --- | --- | --- |
+| rich_2725 | 74 | 17 | 0 | 0 | 58x `ls -la .../tests/rich/table/__init__.py` |
+| requests_6592 | 75 | 12 | 0 | 0 | 42x `ls -la .../src/requests/models.py` |
+| httpx_3672 | 29 | 2 | 0 | 0 | 28x `ls -la /workspace/src/httpx` |
+| rich_3006 | 23 | 3 | 0 | 0 | 21x `ls -la rich/repr.py` |
+| fastapi_11355 | 22 | 3 | 0 | 0 | 20x `grep -r "stringified annotations"` |
+| rich_2943 | 24 | 8 | 0 | 0 | 17x `grep -r "clear hashed cache"` |
+| requests_6589 | 20 | 6 | 0 | 2 | 15x `ls -la /workspace/src/requests` |
+| fastapi_11194 | 22 | 10 | 0 | 10 | 5x `grep -r "ParameterOrder"` |
+
+`requests_6592` ran `ls -la` on `status_codes.py` - **the gold file** - 23 times and never
+opened it. Six of the eight tasks ended on the 6-minute wall clock; two hit the 60 tool-call
+cap.
+
+**What the narration looks like, which is the mechanism.** Consecutive agent steps 4, 5 and 6
+of `requests_6592`:
+
+```
+4: "Let me start by exploring the repository structure to understand the project
+    layout and identify relevant files for the task."
+5: "Okay, let me explore the `src/requests` directory to understand the internal
+    structure and locate relevant modules."
+6: "Okay, let me examine the `src/requests` directory structure to understand the
+    internal modules and identify relevant files."
+```
+
+Three restatements of the same intention, each followed by the same `ls`. The 240-character
+notes did not become *state the model reads*; they became **the thing the model produces
+instead of progress**. Training on truncated narration taught the shape "announce an
+intention, issue a cheap probe" and left the transition out of that shape untrained - because
+in the training windows the transition was carried by the reasoning text that
+`NARRATION_CHARS = 240` cut off. The notes are a stylistic residue of the behaviour, not a
+memory of it.
+
+**So the FINDINGS 69 diagnosis was right about the symptom and wrong about the cause.** The
+v3 adapter's loop was not caused by missing state. Both adapters loop, and both were trained
+on windows whose decision-making content had been removed - entirely in v3, partially in v10.
+What survived truncation in both cases was the *surface form* of agent turns. That is what
+LoRA learned, and surface form without the reasoning that drives it is a loop generator.
+
+**Three arms of lever 2 have now produced 0 of 8 patches** - v3 ACTION_ONLY, density_v11,
+random_v12 - and v10 partial-narration joins them, while the base model with no adapter
+produces 8 of 8 on the same tasks. Four distinct window-selection and narration policies, one
+outcome. The pre-registration exists precisely so this is a stopping point rather than a
+fifth attempt, and the honest reading is that the defect is in the *corpus*, not in how it is
+sliced: `nvidia/SWE-Hero-openhands-trajectories` is Qwen3-Coder output converted to this
+harness's tool names, and what we can fit in a week's quota is 544 windows of it.
+
+**Cost.** v10 training 4.35 quota-h, probe ~33 min wall (quota ~1.1 h, estimate - the
+multiplier for this kernel's shape was not separately verified). Lever 2 total across all
+arms is recorded in FINDINGS 62 and 69.
+
+**Dec 2 pick is unchanged and was never at risk:** the baseline at prompt `cb9506`,
+`submission/` untouched since `03bfe87`, matching both scored uploads. `USE_ADAPTER` must go
+back to `False` before any further eval build.

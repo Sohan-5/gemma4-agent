@@ -35,7 +35,7 @@ CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline
 N_TASKS    = 8        # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
-USE_ADAPTER = True      # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
+USE_ADAPTER = False     # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
 ADAPTER_KERNEL = 'gemma4-train-ao'        # the MOUNT DIRECTORY name under /kaggle/input, which
                          # is the kernel's ORIGINAL slug and does not change when Kaggle renames
                          # the kernel. Pushing the retrain renamed gemma4-train to
