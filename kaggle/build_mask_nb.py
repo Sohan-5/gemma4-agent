@@ -315,6 +315,55 @@ else:
     assert _notes == 0, 'NARRATION_CHARS=0 but %d acting turns carry text' % _notes
     print('NARRATION_CHARS=0: reproducing the emptied-content corpus on purpose.')""")
 
+md("""## 5c. Why supervision collapsed: measure span COVERAGE
+
+maskcheck v12 passed every assertion and still reported 2.3% supervised against the
+v3 corpus's 22.7%, with 532 tool calls in 400 windows against 5,317. The data did not
+change - 13.2 acting turns per row either way, and a supervised ceiling of 29.9% of
+characters. So the loss is in the span finder, and coverage is precisely what the
+existing assertions never measure: they check for leaks and for scaffolding only.
+
+This section compares acting turns in the data against the markers the template emits
+and the calls that land inside spans, then dumps the rendered text so the structure is
+visible instead of guessed.""")
+code("""
+_r = _probe_row
+_acting = sum(1 for m in _r['messages'] if m.get('role') == 'assistant' and m.get('tool_calls'))
+_text = tok.apply_chat_template(dictify_args(_r['messages']), tools=TOOLS, tokenize=False)
+_spans = assistant_char_spans(_text)
+print('messages in the row      :', len(_r['messages']))
+print('acting turns in the data :', _acting)
+print('<|turn>model markers     :', _text.count(TURN_OPEN))
+print('<turn|> markers          :', _text.count(TURN_CLOSE))
+print('<|tool_response> markers :', _text.count(TR_OPEN))
+print('<|tool_call> markers     :', _text.count('<|tool_call>'))
+print('spans found              :', len(_spans))
+_cov = sum(e - a for a, e in _spans)
+print('chars covered by spans   : %d of %d (%.1f%%)'
+      % (_cov, len(_text), 100.0 * _cov / max(len(_text), 1)))
+print()
+
+# Coverage over the sample. This is the number that decides whether to train: the existing
+# assertions check for leaks and scaffolding and never for coverage, which is why v12 passed
+# while supervision sat at 2.3%.
+_tot_acting = _tot_in_spans = 0
+for _r2 in rows[:200]:
+    _t2 = tok.apply_chat_template(dictify_args(_r2['messages']), tools=TOOLS, tokenize=False)
+    _sp2 = assistant_char_spans(_t2)
+    _tot_acting += sum(1 for m in _r2['messages']
+                       if m.get('role') == 'assistant' and m.get('tool_calls'))
+    _tot_in_spans += sum(_t2[a:b].count('<|tool_call>') for a, b in _sp2)
+print('over 200 rows: %d acting turns in the data, %d calls inside spans (%.1f%% covered)'
+      % (_tot_acting, _tot_in_spans, 100.0 * _tot_in_spans / max(_tot_acting, 1)))
+print()
+print('--- rendered text, chars 0-2000 ---')
+print(_text[:2000])
+print()
+print('--- rendered text around the FIRST tool call ---')
+_k = _text.find('<|tool_call>')
+print(_text[max(0, _k - 300):_k + 1200])
+""")
+
 md("""## 6. Is the tool-call surface the one vLLM will parse?
 
 The decoded labels show `call:read_file{{"filepath": ...}}` - **two** brace pairs. That is
