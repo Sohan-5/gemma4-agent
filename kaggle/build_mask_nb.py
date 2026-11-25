@@ -133,7 +133,12 @@ def assistant_char_spans(text):
         if a < 0:
             break
         a = text.find(chr(10), a) + 1                 # skip the role line
-        b = text.find(TURN_CLOSE, a)
+        # The model region ends at the next turn OPENER, not at the first `<turn|>`.
+        # Gemma emits `<|turn>model` once and runs consecutive assistant messages
+        # together, closing each one that carries text. Stopping at the first closer
+        # dropped every later turn: 9.9% of acting turns covered, supervision 2.3%
+        # against the v3 corpus's 22.7% (maskcheck v13, section 5c).
+        b = text.find('<|turn>', a)
         if b < 0:
             # The final model turn of a window is not closed - the trajectory ends mid-turn.
             # Supervise to the end rather than discarding the window: 62 of 400 were lost
@@ -153,9 +158,12 @@ def assistant_char_spans(text):
                 spans.append((cur, t))
             cur, j = e, e
         if b > cur:
-            end = min(len(text), b + len(TURN_CLOSE))  # include the closer: teaches stopping
-            spans.append((cur, end))
-        i = b + len(TURN_CLOSE)
+            # `<turn|>` closers are already inside [cur, b) and stay supervised:
+            # stopping is behaviour to learn.
+            spans.append((cur, min(len(text), b)))
+        i = b
+        if i <= a:            # no forward progress: refuse to spin
+            break
     return spans
 
 def encode(messages, max_seq=14336):
@@ -277,6 +285,20 @@ print('mean supervised tokens per call: %.1f' % (sup_tokens / max(1, call_tokens
 # and no training run should start: it would reproduce FINDINGS 56 at ~6 GPU-hours.
 assert not bad_scaffold, 'narration still supervised in %d windows' % len(bad_scaffold)
 assert call_tokens > 0, 'no tool calls in the labels at all - supervision is on the wrong text'
+
+# COVERAGE: the assertion that did not exist, which is why v12 passed at 2.3% supervised.
+# Every check above looks for something that must be ABSENT - tool output, the system prompt,
+# scaffolding - and none of them notices supervision going missing. Threshold pre-registered
+# at 80% of the acting turns present in the sampled rows.
+_cov_acting = sum(1 for r, _i, _l, _t, _s in kept
+                  for m in r['messages']
+                  if m.get('role') == 'assistant' and m.get('tool_calls'))
+_cov_rate = 100.0 * call_tokens / max(_cov_acting, 1)
+print('calls supervised vs acting turns in the same rows: %d of %d (%.1f%%)'
+      % (call_tokens, _cov_acting, _cov_rate))
+assert _cov_rate >= 80.0, (
+    'span coverage is %.1f%% of acting turns; the label spans miss most of the corpus, so '
+    'training would learn from a fraction of the signal' % _cov_rate)
 print()
 print('ACTION_ONLY OK: scaffolding is absent from every supervised span.')
 

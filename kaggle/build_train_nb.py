@@ -252,7 +252,13 @@ def assistant_char_spans(text):
         if a < 0:
             break
         a = text.find(chr(10), a) + 1
-        b = text.find(TURN_CLOSE, a)
+        # The model region ends at the next turn OPENER, not at the first `<turn|>`.
+        # Gemma emits `<|turn>model` once and runs consecutive assistant messages
+        # together, closing each one that carries text. Stopping at the first closer
+        # dropped every later turn: 9.9% coverage, supervision 2.3% against the v3
+        # corpus's 22.7% (maskcheck v13, section 5c). MUST match build_mask_nb.py -
+        # the gate validates that copy while the GPU spends on this one.
+        b = text.find('<|turn>', a)
         if b < 0:
             b = len(text)            # window ends mid-turn: supervise to the end
         cur, j = a, a
@@ -268,8 +274,11 @@ def assistant_char_spans(text):
                 spans.append((cur, t))
             cur, j = e, e
         if b > cur:
-            spans.append((cur, min(len(text), b + len(TURN_CLOSE))))
-        i = b + len(TURN_CLOSE)
+            # `<turn|>` closers are already inside [cur, b) and stay supervised.
+            spans.append((cur, min(len(text), b)))
+        i = b
+        if i <= a:            # no forward progress: refuse to spin
+            break
     return spans
 
 def encode(messages):
