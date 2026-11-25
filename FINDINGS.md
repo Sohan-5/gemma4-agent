@@ -4125,3 +4125,82 @@ arms is recorded in FINDINGS 62 and 69.
 **Dec 2 pick is unchanged and was never at risk:** the baseline at prompt `cb9506`,
 `submission/` untouched since `03bfe87`, matching both scored uploads. `USE_ADAPTER` must go
 back to `False` before any further eval build.
+
+## 73. Pre-registered: the fixed-pipeline arm, paired at n=129 (written before any data)
+
+Lever 2 is closed (FINDINGS 72) and eight levers are now closed in total. Before spending the
+last of this week's quota, this records what the final arm is, what would count as a win, and
+- the part that matters most here - **what this design is incapable of detecting.**
+
+**Why this lever and not another.** The central negative result of this project is FINDINGS
+55: *a behavioural rule written into E4B's system prompt does not reliably become behaviour.*
+Three independent gates failed the same way - reproduce-before-edit 125/129 and 121/129,
+the mechanical repro gate 0 of 8, re-read-before-retry obeyed under a third of the time. Every
+closed prompt lever shares that single cause. The fixed pipeline is the only remaining
+intervention that **does not ask the model to comply**: a `SequentialAgent` makes the harness
+run find, then fix, then check as separate agents, with `include_contents: none` on the fixer
+so it cannot drift back into exploring. The stage transition is enforced by the runtime, not
+requested in prose.
+
+**Why its one prior measurement does not settle it.** v8 and v9 ran this pipeline and scored
+3/32 and 4/32 against 3/32 for the free agent. That looked like "no effect" and was read that
+way at the time. It is confounded three ways: it ran *before* the localiser index bug was
+fixed (FINDINGS 28), so the finder stage was feeding the fixer bad input; it ran at n=32,
+where FINDINGS 42 puts the detectable difference at about 11 pp; and it ran under a prompt two
+generations older than `cb9506`.
+
+**The design.** Two arms, same 129 tasks, same prompt `cb9506`, same budgets, paired:
+
+| arm | `CONDITION` | status |
+| --- | --- | --- |
+| control | `full` | **running now** - and note this is the first time the *shipped* config has ever been measured at n=129 |
+| treatment | `pipeline` | after the Nov 29 quota reset |
+
+**Manipulation check, which decides whether the comparison is readable at all.** Before any
+resolve number is looked at, the traces must show three distinct agents actually executing -
+finder, fixer and checker step counts all non-zero, as v8's traces did (303/149/211). If the
+pipeline silently collapsed to one agent, there is no treatment and the arm reports nothing.
+This is the FINDINGS 62 discipline: the criterion gets validated before the data.
+
+**What this design can and cannot see. Computed, not asserted.** Paired McNemar, exact,
+two-sided, at p < 0.05:
+
+| discordant pairs | most balanced split that still signifies | implied net gain |
+| --- | --- | --- |
+| 5 | **none - no split can reach p<0.05** | - |
+| 8 | 8-0 | 8 tasks |
+| 12 | 10-2 | 8 tasks |
+| 20 | 15-5 | 10 tasks |
+| 30 | 21-9 | 12 tasks |
+
+So **whatever the discordance, the pipeline must net about 8 to 12 extra tasks to signify.**
+Against a control of 10-13 of 129, that means it has to roughly *double* the resolve rate to
+be detectable. **This arm can only find a large effect.** A real improvement of two or three
+tasks exists, matters for the leaderboard, and will be invisible here. That is stated now so
+that a null result is not later reported as "the pipeline does not help" - the honest null is
+"the pipeline does not double the resolve rate", which is a much weaker claim.
+
+**Decision rule for the Dec 2 picks, fixed now.**
+1. If the manipulation check fails, the arm is void and the baseline is both picks.
+2. If McNemar reaches p < 0.05 in the pipeline's favour, the pipeline becomes one pick and the
+   baseline the other - never both picks on one unreplicated arm.
+3. **Otherwise the baseline is the pick, including if the pipeline is nominally ahead.** It is
+   already scored twice, and FINDINGS 64 measured the leaderboard noise floor at 0.01 on
+   byte-identical configs. Choosing the nominal winner of a non-significant comparison is
+   choosing on noise, which is what FINDINGS 42 had to retract once already.
+
+**Budget, not a lever - closed while ranking.** Raising the per-task allowance was the one
+other compliance-free idea, so it was checked first and it is dead: the median task uses **99
+s of 360 available and 11 of 60 tool calls**, only 4-6 tasks of 129 reach the 6-minute wall,
+and **none of those resolved**. Zero tasks hit the call cap in either run. Same conclusion the
+timeout audit reached in FINDINGS 49, now for wall clock and calls too.
+
+**And what has no mechanism at all, so is not being run.** Best-of-N sampling, or raising
+temperature to diversify fixes, is the obvious response to a 60% right-place-wrong-patch band.
+It cannot work here because **there is no selector**: the grading tests are hidden, and the
+repo's own tests do not cover the fix - that is precisely why each gold patch ships with a
+`test_patch`. N samples with no signal to rank them by is one sample with extra steps.
+
+**The wall this arm is aimed at, for the record:** right place, wrong patch is 78 of 129 (v25)
+and 73 of 129 (v26). Of the 90 tasks where we touch the gold file, we convert **13%**.
+Localisation is not the bottleneck and has not been since FINDINGS 29.
