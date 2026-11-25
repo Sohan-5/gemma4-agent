@@ -70,6 +70,10 @@ LR           = 1e-4
 EPOCHS       = 1
 ACCUM        = 8         # effective batch; per-device batch is 1 at this sequence length
 MAX_SEQ      = 14336     # the harness's compaction threshold
+LOGIT_CHUNK  = 384       # supervised positions per head call. The logits tensor, not
+                         # the sequence, is what OOMs: 384 x 262,144 fp32 is 0.40 GB
+                         # whatever the window length. v4 skipped 278 of 544 windows
+                         # without this, all of them >= 6,679 tokens.
 WARMUP       = 20
 SEED         = 0
 
@@ -496,15 +500,75 @@ def save_adapter(path, note=''):
 import torch.nn.functional as F
 body, head = model.model, model.lm_head        # transformer trunk and LM head
 
-def supervised_loss(ids, lab):
+def _trunk(ids, lab):
+    \"\"\"Hidden states at supervised positions, and their targets.\"\"\"
     h = body(input_ids=torch.tensor([ids], device=dev)).last_hidden_state[0]
     tgt = torch.tensor(lab, device=h.device)[1:]          # predict token i+1 from state i
     sel = (tgt != -100).nonzero(as_tuple=True)[0]
-    logits = head(h[:-1].index_select(0, sel))
+    return h[:-1].index_select(0, sel), tgt.index_select(0, sel)
+
+def supervised_loss(ids, lab):
+    \"\"\"One-shot loss. Kept only for the equivalence check: it is what OOMs.\"\"\"
+    hs, y = _trunk(ids, lab)
+    logits = head(hs)
     # device_map='auto' puts the last decoder layer and lm_head on different cards, so the
     # logits come back somewhere other than where the targets were built.
-    y = tgt.index_select(0, sel).to(logits.device)
-    return F.cross_entropy(logits.float(), y), sel.numel()
+    return F.cross_entropy(logits.float(), y.to(logits.device)), y.numel()
+
+def supervised_backward(ids, lab, scale):
+    \"\"\"Same loss and gradient, with the logits tensor bounded by LOGIT_CHUNK.
+
+    The trunk runs once. Its supervised hidden states are detached for the head pass so
+    each chunk's backward frees its own logits, then the accumulated gradient is pushed
+    through the trunk in one backward. Mathematically identical to
+    `(supervised_loss(...) / scale_denominator).backward()`; the peak no longer grows with
+    the window.
+    \"\"\"
+    hs, y = _trunk(ids, lab)
+    n = y.numel()
+    hd = hs.detach().requires_grad_(True)
+    total = 0.0
+    for c in range(0, n, LOGIT_CHUNK):
+        lg = head(hd[c:c + LOGIT_CHUNK])
+        cl = F.cross_entropy(lg.float(), y[c:c + LOGIT_CHUNK].to(lg.device),
+                             reduction='sum')
+        (cl * (scale / n)).backward()
+        total += cl.item()
+    hs.backward(gradient=hd.grad)
+    return total / n, n
+
+# Equivalence check, before the run spends anything. A chunked backward that quietly
+# computed the wrong gradient would cost hours and produce a plausible-looking loss curve,
+# so the two paths are compared on the shortest real window: identical loss, and identical
+# gradient on the trainable parameters to bf16 tolerance.
+_chk = min(range(len(examples)), key=lambda j: len(examples[j][0]))
+_ids, _lab = examples[_chk][0], examples[_chk][1]
+opt.zero_grad(set_to_none=True)
+_l1, _n1 = supervised_loss(_ids, _lab)
+_l1.backward()
+_g1 = [p.grad.detach().float().clone() if p.grad is not None else None for p in trainable]
+opt.zero_grad(set_to_none=True)
+_l2, _n2 = supervised_backward(_ids, _lab, 1.0)
+_g2 = [p.grad.detach().float().clone() if p.grad is not None else None for p in trainable]
+opt.zero_grad(set_to_none=True)
+_num = _den = 0.0
+for _a, _b in zip(_g1, _g2):
+    if _a is None or _b is None:
+        assert _a is None and _b is None, 'one path produced a gradient the other did not'
+        continue
+    _num += (_a - _b.to(_a.device)).pow(2).sum().item()
+    _den += _a.pow(2).sum().item()
+_rel = (_num ** 0.5) / max(_den ** 0.5, 1e-12)
+print(f'equivalence check on window {_chk} ({len(_ids)} tokens, {_n1} supervised positions):')
+print(f'  loss one-shot {_l1.item():.6f} | chunked {_l2:.6f}')
+print(f'  gradient relative L2 difference: {_rel:.2e}')
+assert _n1 == _n2, 'the two paths supervised different numbers of positions'
+assert abs(_l1.item() - _l2) < 1e-3, 'chunked loss differs from one-shot loss'
+assert _rel < 5e-2, ('chunked gradient differs from one-shot by %.2e relative L2; the '
+                     'chunked path is wrong, do not train on it' % _rel)
+del _l1, _g1, _g2
+torch.cuda.empty_cache()
+t0 = time.time()        # the check is not training time; do not let it skew tok/s
 
 for k, idx in enumerate(order):
     ids, lab = examples[idx][0], examples[idx][1]
@@ -513,8 +577,7 @@ for k, idx in enumerate(order):
     # already on and expandable_segments already set. Skipping it costs one window out of
     # several hundred; letting it raise costs the entire run.
     try:
-        loss, n_sup = supervised_loss(ids, lab)
-        (loss / ACCUM).backward()
+        loss_val, n_sup = supervised_backward(ids, lab, 1.0 / ACCUM)
     except torch.cuda.OutOfMemoryError:
         oom_skipped.append((idx, len(ids)))
         opt.zero_grad(set_to_none=True)
@@ -522,7 +585,7 @@ for k, idx in enumerate(order):
         print(f'  OOM on window {idx} ({len(ids)} tokens) - skipped '
               f'({len(oom_skipped)} so far)')
         continue
-    losses.append(loss.item())
+    losses.append(loss_val)
     seen_tokens += len(ids)
 
     if (k + 1) % ACCUM == 0:
