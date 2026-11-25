@@ -42,7 +42,7 @@ ADAPTER_KERNEL = 'gemma4-train-ao'        # the MOUNT DIRECTORY name under /kagg
                          # gemma4-train-rand, but its output still mounts at
                          # /kaggle/input/gemma4-train, so the directory name no longer says which
                          # adapter is in it. Hence ADAPTER_SHA256 below: identity by content.
-ADAPTER_SHA256 = '4b19ee793d1d5384'    # first 16 hex of sha256(adapter_model.safetensors).
+ADAPTER_SHA256 = 'e474397e9b1fe37f'    # first 16 hex of sha256(adapter_model.safetensors).
                          # b81116a35e567bb2 = random_v12, uniform-at-random within action class,
                          # 8.12M tokens, 2.9% supervised. ff274747e820d199 = density_v11, the
                          # densest-within-class adapter measured in FINDINGS 33 (0/8 patches).
