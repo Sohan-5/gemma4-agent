@@ -563,7 +563,7 @@ def supervised_backward(ids, lab, scale, chunk=None):
 #                no such tensor and tests the thing that actually varies.
 GRAD_TOL = 5e-2          # a wrong gradient is O(1); the measured floor is
                          # 1.4e-02 (v7, reproduced 1.38e-02 in v8). Between them.
-BOUNDARY_CHUNK = 64      # second chunk size for the boundary test
+BOUNDARY_CHUNK = 64      # second chunk size, used by kaggle/test_chunk.py on CPU
 _nsup = [sum(1 for v in e[1] if v != -100) for e in examples]
 _small = min(range(len(examples)), key=lambda j: _nsup[j])
 # The boundary test runs the chunked path twice, so there is no one-shot cap to respect;
@@ -649,30 +649,12 @@ try:
     del _g1, _g2
     torch.cuda.empty_cache()
 
-    # BOUNDARIES: the same window at two chunk sizes. If where the boundaries fall changes
-    # the gradient, the loop is wrong - and this needs no one-shot tensor, so it runs on a
-    # window that would OOM the reference.
-    _ids, _lab = examples[_big][0], examples[_big][1]
-    opt.zero_grad(set_to_none=True)
-    _b1, _m1 = supervised_backward(_ids, _lab, 1.0)
-    _gb1 = _grads()
-    opt.zero_grad(set_to_none=True)
-    torch.cuda.empty_cache()
-    _b2, _m2 = supervised_backward(_ids, _lab, 1.0, chunk=BOUNDARY_CHUNK)
-    _gb2 = _grads()
-    opt.zero_grad(set_to_none=True)
-    _relb = _reldiff(_gb1, _gb2)
-    print(f'boundaries ({LOGIT_CHUNK} vs {BOUNDARY_CHUNK} per chunk): window {_big}, '
-          f'{len(_ids)} tokens, {_m1} supervised positions, '
-          f'{-(-_m1 // LOGIT_CHUNK)} vs {-(-_m1 // BOUNDARY_CHUNK)} chunks')
-    print(f'  loss {_b1:.6f} | {_b2:.6f}')
-    print(f'  gradient relative L2 difference: {_relb:.2e}', flush=True)
-    assert _m1 > LOGIT_CHUNK, 'the boundary test window does not cross a chunk boundary'
-    assert abs(_b1 - _b2) < 1e-3, 'chunk size changed the loss'
-    assert _relb < _bar, ('chunk size changed the gradient by %.2e relative L2 against a '
-                          '%.2e bar; the chunk loop mishandles its boundaries' % (_relb, _bar))
-    del _gb1, _gb2
-    torch.cuda.empty_cache()
+    # BOUNDARIES: moved OFF the GPU. v9 OOMed here asking for 196 MiB with GPU 1 at
+    # 21.97 of 22.03 GiB ALREADY in use: device_map='auto' puts most decoded layers on
+    # that card and leaves under a gigabyte of headroom, which is also where every OOM in
+    # v4 landed. Whether the chunk size changes the gradient is a question about slicing
+    # and summation, not about Gemma, so it is tested on CPU by kaggle/test_chunk.py
+    # against this same function text. Spending GPU on it was the wrong instrument.
 finally:
     if _was_training:
         model.train()
