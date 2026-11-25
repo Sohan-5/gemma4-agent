@@ -556,6 +556,8 @@ def supervised_backward(ids, lab, scale):
 # exactly what is being fixed: fp32 logits plus backward is ~2.1 MB per supervised
 # position at this vocabulary.
 ONE_SHOT_CAP = 1200
+GRAD_TOL = 5e-2          # a wrong gradient is O(1); the measured floor is
+                         # 1.4e-02 (v7). This sits between them.
 _nsup = [sum(1 for v in e[1] if v != -100) for e in examples]
 _small = min(range(len(examples)), key=lambda j: _nsup[j])
 _afford = [j for j in range(len(examples)) if _nsup[j] <= ONE_SHOT_CAP]
@@ -608,9 +610,17 @@ try:
     _ctl = _reldiff(_c1[2], _c2[2])
     print(f'control (one-shot vs itself, dropout off): {_ctl:.2e}'
           f'   loss {_c1[0]:.6f} / {_c2[0]:.6f}', flush=True)
-    assert _ctl < 1e-6, (
-        'the one-shot path differs from ITSELF by %.2e relative L2, so this check cannot '
-        'measure the chunked path at all' % _ctl)
+    # The floor is nondeterministic reduction order in the backward - w4a16 base, bf16,
+    # four devices - and it is real: v7 measured 1.36e-02 here with the loss bit-identical
+    # both times. It only has to be comfortably under the tolerance it polices. The same
+    # control with dropout ON reads 2.8e-01, which is what v5 and v6 failed on and what I
+    # wrongly attributed to the chunked path.
+    assert _ctl < GRAD_TOL, (
+        'the one-shot path differs from ITSELF by %.2e relative L2, at or above the %.0e '
+        'tolerance, so this check cannot distinguish a real difference from noise'
+        % (_ctl, GRAD_TOL))
+    _bar = max(GRAD_TOL, 3.0 * _ctl)
+    print(f'  tolerance for the chunked comparison: {_bar:.2e}', flush=True)
     del _c1, _c2
 
     for _j, _label in ((_small, 'single-chunk check'), (_big, 'multi-chunk check')):
@@ -624,8 +634,9 @@ try:
         print(f'  gradient relative L2 difference: {_rel:.2e}', flush=True)
         assert _n1 == _n2, 'the two paths supervised different numbers of positions'
         assert abs(_v1 - _v2) < 1e-3, 'chunked loss differs from one-shot loss'
-        assert _rel < 5e-2, ('chunked gradient differs from one-shot by %.2e relative L2; '
-                             'the chunked path is wrong, do not train on it' % _rel)
+        assert _rel < _bar, ('chunked gradient differs from one-shot by %.2e relative L2, '
+                             'against a %.2e bar (3x the measured floor); the chunked path '
+                             'is wrong, do not train on it' % (_rel, _bar))
         del _g1, _g2
         torch.cuda.empty_cache()
 finally:
