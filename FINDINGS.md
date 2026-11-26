@@ -4204,3 +4204,61 @@ repo's own tests do not cover the fix - that is precisely why each gold patch sh
 **The wall this arm is aimed at, for the record:** right place, wrong patch is 78 of 129 (v25)
 and 73 of 129 (v26). Of the 90 tasks where we touch the gold file, we convert **13%**.
 Localisation is not the bottleneck and has not been since FINDINGS 29.
+
+## 74. The shipped config, finally measured at n=129: 13/129. And 8 tasks flip between two configs that tie. 3.9 quota-h.
+
+The control arm of FINDINGS 73 ran: `cb9506`, `CONDITION = full`, no adapter, n=129, 118.2
+min wall, **3.94 quota-h**, **0 harness errors**. Archived as `runs/v31`.
+
+| | v21 | v25 | v26 | **v31 = shipped `cb9506`** |
+| --- | --- | --- | --- | --- |
+| resolved | 10 | 13 | 10 | **13 (10.1%)** |
+| touched gold file | 71 | 90 | 82 | **84** |
+| conversion on the right file | 14% | 13% | 11% | **15%** |
+| right place, wrong patch | - | 78 | 73 | **71** |
+| wrong place | - | 30 | 37 | **34** |
+| no patch | - | 8 | 9 | **11** |
+
+**The thing we have been submitting is, as far as we can now measure, our best config.** That
+had never been checked: `cb9506` had two leaderboard points and a single 2/8 probe behind it,
+and FINDINGS 43 had flagged the submission as stale. It ties v25, the best prior run, and does
+it with slightly better conversion on fewer gold-file hits. The Dec 2 pick no longer rests on
+an assumption.
+
+**The result that matters more than the headline.** `cb9506` and v25 both score exactly 13,
+and they do not agree about which 13:
+
+| | tasks |
+| --- | --- |
+| solved by both | 9 |
+| solved by `cb9506` only | 4 (`rich_3278`, `rich_3518`, + 2 shared with v26) |
+| solved by v25 only | 4 (`fastapi_13537`, `fastapi_14492`, `rich_2943`, `rich_4077`) |
+| **discordant** | **8** |
+| solved under all three of v25, v26, `cb9506` | **6** |
+
+Paired McNemar: 4-4, **p = 1.000**. Two configs with identical scores disagree on 8 of 129
+tasks, and only 6 tasks survive all three configurations. This is the same instability
+FINDINGS 42 measured and had to retract a result over, now quantified on the paired n=129
+design directly rather than inferred from 32-task runs.
+
+**This tightens FINDINGS 73's power analysis into something close to a verdict, before the
+treatment arm runs.** The pre-registration computed that ~8 discordant pairs require an 8-0
+split to reach p < 0.05. We have now *measured* the natural discordance between two
+equal-scoring configs: **it is 8.** So the pipeline arm must win essentially every discordant
+task to signify. Combining the two:
+
+- the test needs a net gain of about 8 to 12 tasks,
+- the baseline rate is 13 of 129,
+- and 8 tasks flip from configuration noise alone.
+
+**A doubling is the only outcome this design can distinguish from the coin flips.** The arm
+still runs - it is the last compliance-free lever, the quota is allocated, and a null is worth
+recording - but the honest expectation set now, before data, is that it returns "no detectable
+difference" and that this will mean very little about whether the pipeline helps by two or
+three tasks. Pre-registering the disappointment is cheaper than discovering it.
+
+**Budget, measured again and still not binding:** median task 92 s, total task time 3.92 h
+across 129 tasks. The competition allows 12 h for ~120 tasks. We use a third of it.
+
+**Quota:** ~28.4 of 30 for the week ending Nov 29. The treatment arm waits for the reset,
+which leaves Nov 29 - Dec 2 and a fresh 30 h for it.
