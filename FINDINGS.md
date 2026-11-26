@@ -4405,3 +4405,70 @@ away that leaderboard noise is not what separates us from it.
 
 **Cost: none.** The submission slots are free of GPU quota; this section is the return on three
 slots spent deliberately on replicates rather than on hope.
+
+## 77. The wall is patch CONTENT, not process. And a green local test does not predict correctness. 0 quota-h.
+
+Characterised all 129 archived control traces (runs/v31, prompt cb9506, 13/129). No GPU: the
+traces were already on disk. Two results, both of which change the lever ranking.
+
+**Result 1: every one of the 71 wall tasks successfully edited the right file.**
+
+| band | n | edit_file ok | edit_file failed | pytest runs | zero successful edits |
+|---|---|---|---|---|---|
+| resolved | 13 | 2.0 | 0.4 | 1.8 | 0 of 13 (0%) |
+| right_place_wrong_patch | 71 | 1.8 | 1.4 | 1.3 | **0 of 71 (0%)** |
+| wrong_place | 34 | 1.2 | 1.2 | 1.2 | 1 of 34 (3%) |
+| no_patch | 11 | 1.6 | 2.9 | 1.5 | 5 of 11 (45%) |
+
+(means per task.) The resolved band and the wall band are **process-indistinguishable**: 2.0 vs
+1.8 successful edits, 1.8 vs 1.3 pytest runs, both reaching the gold file by construction of the
+band. Nothing in how the agent operated the tools separates a task it got right from a task it
+got wrong.
+
+**So the wall is not tool operation, not localisation, and not effort. It is the content of the
+edit.** The agent arrives at the correct file, performs a syntactically successful edit, and
+writes the wrong fix - 71 times out of 129.
+
+This retires a whole family of candidate levers at once. Anything that improves *process* -
+more reading before editing, cleaner edit mechanics, stage separation, larger budgets, more
+tool calls, better localisation - is operating on the dimension where the two bands already
+agree. The only levers that can touch 71 tasks are ones that change what the model writes.
+
+**It also lowers the expected effect of the pipeline arm before it runs.** A SequentialAgent
+enforces find -> fix -> check: it is a process intervention. FINDINGS 75 showed it achieves real
+structural compliance, which is why it is still worth measuring, but this section says the
+mechanism it improves is not the one that is failing. Recorded here, before the arm, so the
+null is not reinterpreted afterwards as a surprise.
+
+**Result 2: a green local test does not predict a correct patch. Measured, not argued.**
+
+|  | resolved | not resolved | n | resolve rate |
+|---|---|---|---|---|
+| ever saw a passing pytest | 7 | 48 | 55 | **12.7%** |
+| never saw a passing pytest | 6 | 68 | 74 | **8.1%** |
+
+**Fisher exact two-sided p = 0.396.** And 28 of the 71 wall tasks (39%) finished with a locally
+passing test and were still graded wrong.
+
+The project already held that best-of-N has no mechanism here, on the argument that grading
+tests are hidden and each gold patch ships its own `test_patch`. That was an argument from the
+data's structure. This is the direct measurement: using a green test to select a candidate would
+pick a correct patch 12.7% of the time against a 10.1% base rate, a gain of 2.6 points per
+selected task, on a difference that does not reach significance at n=129. **There is no selector
+signal available inside the sandbox**, so best-of-N, self-consistency voting, and any
+verify-then-retry scheme are all capped by the same missing quantity.
+
+**What this leaves.** Content levers that do not route through the system prompt (the compliance
+wall, FINDINGS 55) and do not route through fine-tuning on our corpus (FINDINGS 72, four
+policies, four times 0 of 8). That is a genuinely narrow set, and it is honest to say the project
+may have reached the end of what E4B will do on this task distribution at temperature 0.2.
+
+**The measurement that is now most valuable is not a lever at all.** The dev eval runs at
+`temperature: 0.2`, so it is stochastic, and **this project has never run the same config twice
+at n=129.** Every comparison it has made - 13 vs 10, the 8 discordant pairs between cb9506 and
+v25, the choice of cb9506 as the shipped config - rests on an unmeasured assumption that a dev
+number reproduces. FINDINGS 76 is what that mistake costs: a noise floor quoted as 0.01 from two
+points, which was 0.03 on the third. The identical mistake is live on the dev set right now. By
+this project's own standing rule - a comparison between two runs is worthless until the
+comparison of one run with itself is shown to be near zero - the replicate is the control for
+every dev conclusion in this document, and it has never been run.
