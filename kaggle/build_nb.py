@@ -10,9 +10,20 @@ import hashlib as _bh
 # Kaggle, so hashing raw bytes gave 3a1eaf at build time for a prompt that hashes to c43059
 # where it actually ran. The name still distinguished runs, but could not be verified against
 # the committed file - an identifier that identifies and cannot be checked (FINDINGS 42).
+# The hash must cover the prompts the CONDITION actually loads. It used to hash system.md
+# unconditionally, so a pipeline run was filed as 'pcb9506' while running find/fix/check and
+# never reading system.md at all - the FINDINGS 42 defect again, an identifier that
+# misidentifies. CONDITION therefore lives here, in the builder, and is injected into the
+# settings cell the same way the hash is.
+CONDITION = 'pipeline'   # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline'
+
+_norm = lambda b: b.replace(bytes([13, 10]), bytes([10]))
+_prompt_files = (['variants/pipeline/prompts/find.md',
+                  'variants/pipeline/prompts/fix.md',
+                  'variants/pipeline/prompts/check.md']
+                 if CONDITION == 'pipeline' else ['submission/prompts/system.md'])
 PROMPT_HASH_LITERAL = _bh.sha256(
-    open('submission/prompts/system.md', 'rb').read()
-    .replace(bytes([13, 10]), bytes([10]))).hexdigest()[:6]
+    b''.join(_norm(open(f, 'rb').read()) for f in _prompt_files)).hexdigest()[:6]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sub = ROOT / 'submission'
@@ -31,8 +42,8 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
-CONDITION  = 'full'      # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline' (find->fix->check)
-N_TASKS    = 129      # 4 for a smoke test, 32 for a real experiment, 129 for everything
+CONDITION  = '""" + CONDITION + """'      # set in build_nb.py, so the prompt hash matches the arm
+N_TASKS    = 8        # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
 REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
 USE_ADAPTER = False     # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent

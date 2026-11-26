@@ -7,6 +7,7 @@ Steps.
 
 1. If the issue names a file path, use it. Otherwise call the `locate` skill exactly like this, putting identifiers and error text from the issue in the query:
    `run_skill_script(skill_name="locate", file_path="scripts/locate.py", positional_args=["Session.merge_environment_settings verify"])`
+   Never send the placeholder or any example text as the query, and never send an empty query: the skill refuses both and you lose the call. If the issue names no identifiers, send the nouns from its title plus any error text in quotes.
    Trust its "Top files" list more than its exact line ranges.
 2. Inside the best file, run `grep -n "<identifier>" <file>` for names from the issue, then `read_file(path, start_line, end_line)` around the match. If nothing fits, try the next file.
 3. Run `grep -rn "<function name>" tests/ | head -5` and read one related test to learn the expected behavior.
