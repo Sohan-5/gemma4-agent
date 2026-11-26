@@ -4262,3 +4262,90 @@ across 129 tasks. The competition allows 12 h for ~120 tasks. We use a third of 
 
 **Quota:** ~28.4 of 30 for the week ending Nov 29. The treatment arm waits for the reset,
 which leaves Nov 29 - Dec 2 and a fresh 30 h for it.
+
+## 75. The pipeline harness engages, and the arm I pre-registered would have been invalid. 0.53 quota-h.
+
+Spent the last of the week's quota - hours that expire unused at the Nov 29 reset, so their
+opportunity cost is zero - on the FINDINGS 73 manipulation check at n=8, before committing 4 h
+of the new week to the arm itself. It found two things, and the second is the one that mattered.
+
+**The arm as pre-registered could not have been run.** FINDINGS 73 says "same prompt cb9506".
+That is not a thing the pipeline can do: it loads `prompts/find.md`, `fix.md` and `check.md`,
+never `system.md`. And `find.md` and `fix.md` had not been touched since Oct 25 - before
+4f7b273 closed the empty-query hole and before 7e013b8/12bbc46 established that edit failure is
+U-shaped. The arm would have compared a three-stage harness carrying Oct-25 prompts against a
+single agent carrying Nov-16 prompts, and a difference either way would have been
+uninterpretable. That is confound (1) of the three that already void v8/v9, reintroduced by a
+pre-registration that I wrote carefully and still got wrong, because I specified the prompt by
+the name of a file the arm does not read.
+
+Both rules are now grafted into the stage that owns them: the placeholder/empty-query guard into
+find.md step 1, the `old_string` rules (copy character for character, make a non-unique snippet
+LONGER never shorter, never resend a rejected snippet) into fix.md step 2. The stage structure
+is untouched. Pipeline prompts hash to 94be3f.
+
+**A naming seam went with it.** `PROMPT_HASH` hashed `submission/prompts/system.md`
+unconditionally, so this run would have been filed `e4b_pipeline_n8_r1_pcb9506` - named for a
+prompt it never opened. FINDINGS 42 is the same defect: an identifier that cannot be checked.
+Worse here, because it does not fail, it just lies. The hash now covers whichever prompts the
+CONDITION loads, which forced CONDITION into the builder so the two cannot drift. Verified
+after the run: prompts as they ran on Kaggle hash 94be3f, prompts in the tree hash 94be3f, run
+name says p94be3f.
+
+**Manipulation check: PASS.** `extra.author` on each step carries the stage. All three ran on
+all eight tasks - not once as an aggregate, but on every task individually, which is the form
+that cannot be satisfied by one stage running 8 times and the others never.
+
+| task | find steps | fix | check | find calls | fix | check |
+|---|---|---|---|---|---|---|
+| fastapi_11194 | 48 | 4 | 4 | 46 | 2 | 2 |
+| fastapi_11355 | 6 | 4 | 7 | 4 | 2 | 5 |
+| httpx_3672 | 8 | 3 | 15 | 6 | 1 | 11 |
+| requests_6589 | 5 | 5 | 5 | 3 | 3 | 3 |
+| requests_6592 | 5 | 4 | 8 | 3 | 2 | 6 |
+| rich_2725 | 11 | 4 | 4 | 9 | 2 | 2 |
+| rich_2943 | 5 | 7 | 8 | 3 | 5 | 6 |
+| rich_3006 | 7 | 10 | 6 | 3 | 8 | 2 |
+| **TOTAL** | **95** | **41** | **57** | **77** | **25** | **37** |
+
+**The stage separation is structural, not requested - which is the whole point of the lever.**
+What each stage actually called:
+
+- finder: `read_file` 33, `run_command` 30, `run_skill_script` 13, `list_skills` 1. **`edit_file` zero.**
+- fixer: `read_file` 13, `edit_file` 12.
+- checker: `run_command` 20, **`submit_patch` 8**, `read_file` 5, `edit_file` 4.
+
+Set that against the compliance wall (FINDINGS 55), where a rule in the system prompt did not
+become behaviour: reproduce-before-edit obeyed 125/129 then 121/129, the mechanical repro gate
+0 of 8, re-read-before-retry under a third of the time. Here the read-only finder is read-only
+because it has no edit tool, and `submit_patch` fires on 8 of 8 because the stage exists to fire
+it. Nothing was asked of the model in prose. This is the first intervention in the project that
+got compliance by construction, and it is why the lever was worth keeping alive after 69-72 shut
+the prompt-side ones.
+
+**Harness health: clean.** `error` empty on all 8. The log carries 126 lines of
+`ERROR:asyncio:Task was destroyed but it is pending!` - pre-existing and not the pipeline's: the
+n=129 control log has 936 of them, and that run is recorded at 0 harness errors.
+
+**Cost and projection.** 945 s notebook wall = **0.53 quota-h measured**, against the ~1.1 h
+I estimated. Per-task mean 115 s vs the control's 109 s, a ratio of 1.05x, so the full arm
+is **an estimated 4.14 quota-h** extrapolated from 8 tasks - the three-stage split does not cost
+materially more wall time than the single agent, because the stages divide the work rather than
+repeat it.
+
+**One thing to watch, not yet a finding.** On fastapi_11194 the finder took 48 of that task's 56
+steps and 46 of its 50 tool calls, leaving the fixer 2 and the checker 2. The median finder
+takes 7. If that concentration is common at n=129, the pipeline's failure mode will be a finder
+that eats the task, and the fix would be a step cap on the finder rather than anything about the
+fixer. Eight tasks cannot tell me how common it is.
+
+**What I did not read.** Per 73 the check reads stage execution and harness errors only. The
+resolve count for 8 tasks was visible in passing in the log tail and is recorded nowhere in this
+section, is not compared to anything, and carries no information: at a 10.1% base rate the
+expected count over 8 tasks is 0.8, and the 95% interval runs from 0 to 3. Any number in that
+range is consistent with no effect and with a doubling alike. The arm is n=129 or it is nothing.
+
+**Status.** 73's decision rule stands unchanged and the manipulation-check clause in it is now
+satisfied in advance. The arm runs after the Nov 29 reset at an estimated 4.14 quota-h, against
+prompts whose two known defects are fixed and whose hash is checkable. `submission/` is
+untouched and still hashes cb9506.
