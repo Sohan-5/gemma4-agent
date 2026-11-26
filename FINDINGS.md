@@ -4349,3 +4349,59 @@ range is consistent with no effect and with a doubling alike. The arm is n=129 o
 satisfied in advance. The arm runs after the Nov 29 reset at an estimated 4.14 quota-h, against
 prompts whose two known defects are fixed and whose hash is checkable. `submission/` is
 untouched and still hashes cb9506.
+
+## 76. The leaderboard noise floor is 0.03, not 0.01. The board cannot see our work. 0 quota-h.
+
+The third byte-identical submission scored. All three carry the same `submission.zip`, the same
+prompt cb9506, the same everything - the only variable is the leaderboard.
+
+| ref | date | config | public score |
+|---|---|---|---|
+| 58465480 | Nov 17 | prompt cb9506 | 0.06 |
+| 58653612 | Nov 21 | byte-identical | 0.05 |
+| 58883664 | Nov 25 | byte-identical | **0.03** |
+
+Mean 0.047, **range 0.03, which is 64% of the mean.** On the project's own estimate of a ~60
+task public split (1 task ~ 1.7 points) that is about **1.8 tasks of movement on an agent that
+did not change at all**. The score halved between the first sample and the third.
+
+**The 0.01 floor we have been quoting since Nov 21 was wrong, and wrong in a predictable way:
+it was a range estimated from two points.** Two samples cannot bound a spread; they can only
+report the gap they happen to show. I recorded 0.01 as "the measured noise floor" and used it in
+the ranking of levers. Any statement in sections 43 through 74 that leans on a 0.01 leaderboard
+floor should be read against 0.03.
+
+**The pre-registration fired, and it was written before the number existed.** From section
+(Nov 21), verbatim: "the hidden public split is ~60 tasks, so one task is ~1.7 points. If the
+replicate returns 0.06 the variance is under a task; if it returns 0.03 or 0.10, then
+single-task improvements are invisible on this board and selection must be made on dev." It
+returned 0.03. The consequent is now in force, not as a judgement call but as a rule written
+down in advance.
+
+**What this costs us and what it does not.**
+
+It does not change a single dev measurement. 13/129 for cb9506 at n=129 stands; so does the 8
+discordant pairs against v25; so does the pipeline manipulation check.
+
+What it removes is the leaderboard as an instrument. We have no public-score basis on which to
+prefer any config over any other, and we never did - the 0.06 that opened this project and the
+0.03 that closed this week are one agent sampled twice. **Every lever in this project has been
+ranked by payoff per hour against a target of a few tasks out of 129. The board cannot resolve a
+few tasks.** It could not have told us whether the pipeline helped even if we had submitted both
+arms and both had scored.
+
+**Consequence for Dec 2.** Section 73's decision rule already selects on the dev set and never
+on the board, so it needs no amendment - which is the one piece of luck here. But its standing
+is upgraded: the dev set is not the *preferred* evidence for the final picks, it is the *only*
+evidence. Two picks are allowed and the two configs that tie at 13/129 disagree on 8 tasks, so
+if the pipeline arm returns a null the honest position is that we are choosing between
+indistinguishable options and should pick the one with the most measurement behind it, which is
+cb9506.
+
+**It also reframes the 0.06 rank.** Section's note that ref 58465480 was "about rank 5081 of
+5998" is a rank assigned to a sample from a distribution with a 0.03 spread. Our true standing
+is a band, not a position, and the median of 0.15 is roughly three times our mean - far enough
+away that leaderboard noise is not what separates us from it.
+
+**Cost: none.** The submission slots are free of GPU quota; this section is the return on three
+slots spent deliberately on replicates rather than on hope.

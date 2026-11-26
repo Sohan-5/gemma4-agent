@@ -85,6 +85,12 @@ Primary target: the small-model prize. Secondary: a paper-track paper built from
   Distribution is dense through the middle - 0.20 x539, 0.18 x1147, 0.17 x1084, 0.15 x850 - which
   looks like a widely shared public solution rather than 2,000 independent agents. Our first
   scored submission (ref 58465480, prompt cb9506) is **0.06, about rank 5081 of 5998.**
+  **The board cannot resolve our work (FINDINGS 76).** Three BYTE-IDENTICAL submissions of
+  cb9506 scored 0.06 (58465480), 0.05 (58653612) and 0.03 (58883664): range 0.03, which is 64%
+  of their mean and about 1.8 tasks on a ~60-task split. The 0.01 floor quoted between Nov 21
+  and Nov 26 was a range estimated from two points and is withdrawn. Consequence, pre-registered
+  before the third score landed: **select on the 129-task dev set, never on the leaderboard**,
+  and read our rank as a band rather than a position.
   The Oct 20-21 figures this line used to carry (main top 0.24, small-model top 0.06) are stale:
   0.06 was the small-model *top* then and is far below the main median now.
   Caveat that matters for our actual target: the board does not show which base model a team used,
