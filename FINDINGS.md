@@ -4617,3 +4617,40 @@ failure - this one addresses the mechanism FINDINGS 77 identifies.
 the spec probe (~0.5 h) then the spec arm (~4 h) if the probe passes and 79a has not voided it.
 About 12.6 of the fresh 30 h. `submission/` stays at cb9506 throughout and remains the Dec 2
 pick unless a rule already written down says otherwise.
+
+### 79c. The analysis code was written before the data, and the gate's instrument needed its own control
+
+Both pre-registered quantities now have committed scripts, written while there is no quota to
+spend and therefore no result to tune them against.
+
+**`kaggle/paired.py`** computes the 79a quantity: paired discordance and the two-sided *exact*
+McNemar test (binomial on the discordant split at p=0.5, not chi-square - d here is routinely
+under 20, where the approximation is poor). `--same` applies the 79a rule and prints the verdict.
+Validated against a result already in this document: on v31 against v25 it reproduces FINDINGS
+74 exactly - 13 and 13 resolved, 9 both, 4 and 4, **d = 8, p = 1.0000**.
+
+**`kaggle/audit_spec.py`** decides the 79b gate: how many probe tasks contain the SPEC block.
+It reads no outcome column, so the gate cannot be influenced by knowing the result.
+
+**The lesson is in how nearly that gate shipped broken.** Run over 137 real traces from prompts
+that never mention SPEC - 129 from v31, 8 from v32 - the detector returned 0 hits, which looks
+like validation. It is not. **A detector that always returns 0 has zero false positives.** So a
+positive control was built: synthetic traces carrying the block in the shapes a model plausibly
+emits. The first version scored **2 of 3**. The bold-markdown shape, `- **TARGET:** ...`, failed,
+because the field pattern allowed indentation and bolding but not a list bullet.
+
+At n=8 that one formatting gap would have reported the pre-registered gate as **FAIL on a
+successful manipulation**, and 79b's own rule would then have closed the last lever aimed at the
+wall - on the strength of a regex, recorded as a finding about the model. The project has made
+this class of mistake before and named it: FINDINGS 42's identifier that cannot be checked,
+FINDINGS 25's artifact measured not being the artifact run, FINDINGS 51a's pre-registration whose
+comparator was wrong. This is the same family one level further out - the *instrument* that
+decides a pre-registered gate is itself an artifact, and it needs a control in both directions
+before it is allowed to decide anything.
+
+`kaggle/test_audit_spec.py` now holds that control, committed rather than left in a scratch
+directory: four block shapes (plain, bold-bulleted, indented, numbered) must count toward the
+gate, a two-field block must count as header-only, prose using the same words must not count,
+and 129 real baseline traces must still yield zero. The file is deliberately pure ASCII, because
+it is read on Windows and on Kaggle and a literal bullet character would be one encoding
+mismatch away from changing what the gate counts.
