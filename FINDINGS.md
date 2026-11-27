@@ -4472,3 +4472,70 @@ points, which was 0.03 on the third. The identical mistake is live on the dev se
 this project's own standing rule - a comparison between two runs is worthless until the
 comparison of one run with itself is shown to be near zero - the replicate is the control for
 every dev conclusion in this document, and it has never been run.
+
+## 78. Re-read the public 31B notebooks with FINDINGS 77's lens. One real gap, two claims killed. 0 quota-h.
+
+FINDINGS 49 read these three notebooks for *config* deltas and closed them. Re-read today
+because 77 changed what to look for: the wall is patch content, so the question is no longer
+"what settings differ" but "what do they tell the model about what to write".
+
+**External corroboration of FINDINGS 76, from someone else's measurements.** `verracodeguacas`
+states in their own notebook: "Scores on the **58-task** public leaderboard move by about **+/-2
+tasks** between identical submissions, so one score is not a comparison." Our three identical
+submissions spread 0.03, which on a 58-task split is 1.7 tasks. **Two independent measurements
+of the same quantity agree**, and the split is 58 tasks, not the ~60 this project had been
+estimating. FINDINGS 76 is no longer resting on our three points alone.
+
+**Claim checked and not supported: the grading timeout.** The same notebook argues that
+`eval_config.yaml`'s `timeout_seconds` is also the timeout for the *scoring* pytest run, that
+scoring runs whole test files, and that the `requests` files need ~100 s - so our 90 s would
+grade correct patches as failures. If true that would be large. It is not supported:
+`reference/HARNESS_README.md` section 2.2 assigns `timeout_seconds` to "per-task operational
+budgets during **Stage 1 inference**", and verification is Phase 2 in a separate container
+(Container B). Our own eval passes `verification_timeout_seconds=300` as an independent
+argument (`kaggle/build_nb.py:428`). And `kaggle/audit_timeouts.py` already measured the agent
+side: 4, 0 and 2 timed-out runs across v21/v25/v26, at most 3 tasks. Not a lever, and the
+reasoning behind the claim does not hold against the official README. Recorded because an
+untrusted notebook's plausible mechanism is exactly the kind of thing that rides along into a
+config arm unexamined.
+
+**The one real gap: our prompt never tells the model what the specification is.**
+
+Ours is procedural almost end to end - find the file, find the code, check the tests, reproduce,
+edit, verify, submit - with its content guidance confined to edit *mechanics* (copy `old_string`
+character for character). It says only "Hidden tests check your fix."
+
+The 0.18 notebook opens with the opposite framing: "The hidden tests were written from the issue
+text, so the exact names, messages, types and behaviours in the issue **are the specification**",
+then spends a tool-call-free step extracting that specification - exact file, function and class
+names, exact error message and exception type, expected return value, triggering inputs, and
+every edge case named (None, empty, negative, unicode, duplicates, defaults) - and instructs:
+"Treat every concrete string and name in the issue as a literal that must appear exactly in your
+code." It adds "use the exact exception class and exact message text from the issue", "fix the
+cause, not the symptom, do not special-case the example from the issue", and for feature tasks
+"copy the closest existing sibling's pattern, including registration points such as `__all__`,
+option lists, dispatch tables and imports".
+
+**We have none of this.** It is the only difference from the public configs that is aimed at
+patch content rather than at process, and 77 says content is the whole wall: 71 of 129 tasks
+reach the right file, edit it successfully, and write the wrong fix.
+
+**Why it is not obviously dead on arrival despite FINDINGS 55.** The compliance wall was
+measured on *procedural* gates - reproduce before you edit, re-read before you retry, run the
+mechanical repro - rules that require the model to perform an extra action, and which it skipped
+at rates from 3% to 100%. A framing statement is not an action gate: it does not ask for a step,
+it changes the content of a step the model already takes every time. That distinction is
+untested here, and it is the difference between "the model would not obey" and "the model was
+never told".
+
+**Why it still probably cannot be proven.** The detection floor stands: ~8 natural discordant
+pairs at n=129 and a required net gain of 8-12 tasks (FINDINGS 73, 74). A content lever worth 3
+or 4 tasks will not signify. The reason to run it anyway is that it is the only lever whose
+*ceiling* is large - 71 tasks are one correct edit away - so unlike the pipeline it could in
+principle clear the floor rather than merely fail to.
+
+**Not adopted from these notebooks, and why.** 31B model (we target the small-model prize);
+28-call and 8-minute caps (our budget does not bind - median 11 calls of 60, 99 s of 360);
+`thinking_budget` 4096 (FINDINGS 51: 4x produced no more thinking, manipulation check failed);
+dropping the graph tools (they discourage all three as returning nothing; plausible, but with a
+non-binding budget the wasted calls cost us nothing measurable).
