@@ -4539,3 +4539,81 @@ principle clear the floor rather than merely fail to.
 `thinking_budget` 4096 (FINDINGS 51: 4x produced no more thinking, manipulation check failed);
 dropping the graph tools (they discourage all three as returning nothing; plausible, but with a
 non-binding budget the wasted calls cost us nothing measurable).
+
+## 79. Pre-registered: the replicate control and the specification arm (written before either runs)
+
+Two things to run after the Nov 29 reset, in this order. Written now so neither can be
+reinterpreted afterwards.
+
+### 79a. The replicate: cb9506 against itself at n=129 (~4 quota-h)
+
+`CONDITION='full'`, `N_TASKS=129`, `REPEAT=2`, `PROMPT_VARIANT=None`, same tasks, same budgets,
+same prompt as v31. `REPEAT` is label-only - it appears in `RUN_NAME` and nowhere else - so this
+is one run that lands in its own directory, not a double run.
+
+**Why this is the most valuable 4 hours left.** Sampling is `temperature: 0.2`. This project has
+never run one config twice at n=129, so every comparison it has made rests on an unmeasured
+assumption, and FINDINGS 76 is what that assumption costs when it finally gets tested. The
+standing rule in this document is that a comparison between two runs is worthless until one run
+compared with itself is near zero, and that control has never been run for the dev set.
+
+**The quantity that matters is not the resolve count, it is the paired discordance.** Call it
+`d_same`: tasks resolved in exactly one of the two identical runs. FINDINGS 74 measured
+`d_cross = 8` between cb9506 and v25, two configs that both score 13, and concluded that 8 pairs
+sit exactly on the detection threshold. Fixed in advance:
+
+- **`d_same` >= 8.** Then the 8 discordant pairs that 74 attributed to a config difference are
+  fully explained by run-to-run stochasticity, every config comparison in this document loses
+  its basis, and no further prompt arm at n=129 can be interpreted. The Dec 2 pick is cb9506 on
+  the grounds that it has the most replication behind it, and 79b is not worth running.
+- **`d_same` <= 3.** Config comparisons carry signal, 74's cross-config discordance means
+  something, and 79b is interpretable on the terms section 73 set out.
+- **4 <= `d_same` <= 7.** Partial. The arm runs, and its result is reported with the explicit
+  statement that roughly half its discordance is noise.
+
+**A binomial model is the wrong one here and will not be used.** The 129 tasks are fixed, not
+sampled, so sqrt(n p (1-p)) describes a quantity nobody is measuring. The variation under test
+is per-task stochasticity of one agent on one fixed task set, which is what paired discordance
+measures and what a binomial interval on the total does not.
+
+### 79b. The specification arm (`PROMPT_VARIANT='spec'`, prompt 14b3d1)
+
+The only remaining lever aimed at the measured wall (FINDINGS 77: 71 of 129 tasks reach the
+right file, edit it successfully, and write the wrong fix; FINDINGS 78: our prompt is procedural
+throughout and never states what the specification is).
+
+**One factor.** Built from cb9506 by script with three counted anchors, +2,141 bytes, nothing
+else touched: (1) the opening states that the issue text IS the specification and that every
+concrete string in it is a literal that must appear exactly, with the issue winning over
+surrounding code on any disagreement; (2) a new step 0 that writes a fixed SPEC block - TARGET,
+EXCEPTION, MESSAGE, RETURNS, TRIGGER, EDGES - before any tool call, from the issue text alone;
+(3) content rules at the edit step: check `new_string` against the SPEC character for character,
+fix the cause and do not special-case the issue's example, and for a new feature copy the nearest
+sibling's pattern including its registration points (`__all__`, option lists, dispatch tables,
+imports, re-exports).
+
+**It lives in `variants/spec/prompts/system.md`, and `submission/` is not touched.** Earlier
+prompt arms edited the shipped prompt in place and relied on a revert afterwards (03bfe87).
+`PROMPT_VARIANT` in `build_nb.py` now swaps the source, and the prompt hash follows the file
+that is actually shipped - verified in both states before either arm ran: with `None` the
+notebook ships and names cb9506, with `'spec'` it ships and names 14b3d1, and `SPEC:` appears in
+the shipped text only in the second. That check exists because hashing one prompt while shipping
+another is FINDINGS 25 and would make the arm meaningless.
+
+**Manipulation check first, at n=8 (~0.5 quota-h), and it is a real gate.** The intervention is
+present only if the model actually writes the SPEC block. Threshold, matching the convention used
+for the LoRA probe: **the block must appear in at least 7 of 8 tasks.** 0-2 of 8 means the
+compliance wall (FINDINGS 55) extends to framing as well as to action gates, which closes the
+lever and is itself worth recording. 3-6 of 8 is a diluted dose: no n=129 arm, reported as
+inconclusive.
+
+**Honest expectation, set before the data.** The detection floor is unchanged: a net gain of
+8-12 tasks is needed, and a lever worth three or four tasks will not signify. The case for this
+one is that it is the only remaining lever whose ceiling is large, because 71 tasks are a single
+correct edit away. Unlike the pipeline arm - a process intervention measured against a content
+failure - this one addresses the mechanism FINDINGS 77 identifies.
+
+**Order and cost.** Replicate (~4 h) then the pipeline arm (~4.14 h, pre-registered in 73) then
+the spec probe (~0.5 h) then the spec arm (~4 h) if the probe passes and 79a has not voided it.
+About 12.6 of the fresh 30 h. `submission/` stays at cb9506 throughout and remains the Dec 2
+pick unless a rule already written down says otherwise.

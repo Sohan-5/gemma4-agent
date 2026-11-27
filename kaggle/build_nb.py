@@ -15,13 +15,22 @@ import hashlib as _bh
 # never reading system.md at all - the FINDINGS 42 defect again, an identifier that
 # misidentifies. CONDITION therefore lives here, in the builder, and is injected into the
 # settings cell the same way the hash is.
-CONDITION = 'pipeline'   # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline'
+CONDITION = 'full'       # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline'
+
+# Swap the single-agent system prompt WITHOUT touching submission/, which must stay at cb9506
+# as the Dec 2 pick. Earlier prompt arms edited submission/prompts/system.md in place and relied
+# on a revert afterwards (03bfe87); that works until a revert is forgotten, and the shipped
+# prompt is the one thing here that cannot afford that. None = ship cb9506.
+PROMPT_VARIANT = None    # None | 'spec' (variants/spec/prompts/system.md, FINDINGS 79)
+
+SYS_PROMPT_PATH = ('variants/%s/prompts/system.md' % PROMPT_VARIANT if PROMPT_VARIANT
+                   else 'submission/prompts/system.md')
 
 _norm = lambda b: b.replace(bytes([13, 10]), bytes([10]))
 _prompt_files = (['variants/pipeline/prompts/find.md',
                   'variants/pipeline/prompts/fix.md',
                   'variants/pipeline/prompts/check.md']
-                 if CONDITION == 'pipeline' else ['submission/prompts/system.md'])
+                 if CONDITION == 'pipeline' else [SYS_PROMPT_PATH])
 PROMPT_HASH_LITERAL = _bh.sha256(
     b''.join(_norm(open(f, 'rb').read()) for f in _prompt_files)).hexdigest()[:6]
 
@@ -43,9 +52,12 @@ Runs our agent on a subset of the 129 public tasks and saves per-task results fo
 md("## 1. Settings: change these per experiment")
 code("""MODEL_NAME = 'gemma-4-e4b-it-qat-w4a16-ct'   # small-model prize: e4b or e2b. Others: gemma-4-12b-it-qat-w4a16-ct, gemma-4-31b-it-qat-w4a16-ct
 CONDITION  = '""" + CONDITION + """'      # set in build_nb.py, so the prompt hash matches the arm
-N_TASKS    = 8        # 4 for a smoke test, 32 for a real experiment, 129 for everything
+PROMPT_VARIANT = """ + repr(PROMPT_VARIANT) + """   # set in build_nb.py; None ships cb9506
+N_TASKS    = 129      # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
-REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise
+REPEAT     = 2           # bump to re-run an identical config and measure run-to-run noise.
+                         # LABEL ONLY: it appears in RUN_NAME and nowhere else, so it does not
+                         # re-run anything. r2 = the FINDINGS 79 replicate of v31.
 USE_ADAPTER = False     # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
 ADAPTER_KERNEL = 'gemma4-train-ao'        # the MOUNT DIRECTORY name under /kaggle/input, which
                          # is the kernel's ORIGINAL slug and does not change when Kaggle renames
@@ -118,14 +130,14 @@ GEN_BUDGET = 'base'      # 'base' = thinking_budget 1024, max_output_tokens 4096
 # with different prompts share a results directory, and v25 and a v21 repeat would both be
 # 'e4b_full_n129_r1' (FINDINGS 41).
 PROMPT_HASH = '""" + PROMPT_HASH_LITERAL + """'
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}{f"_fp{FREQ_PENALTY}" if FREQ_PENALTY else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_spec" if PROMPT_VARIANT == "spec" else ""}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}{f"_fp{FREQ_PENALTY}" if FREQ_PENALTY else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
 code("import os\nfor d in ['prompts', 'configs', 'sub_agents', 'skills/locate/scripts', 'skills/edit-lines/scripts']:\n    os.makedirs(f'/kaggle/working/submission/{d}', exist_ok=True)")
 for rel in ['prompts/system.md', 'configs/sampling.yaml', 'eval_config.yaml', 'skills/locate/SKILL.md', 'skills/locate/scripts/locate.py',
             'skills/edit-lines/SKILL.md', 'skills/edit-lines/scripts/edit_lines.py']:
-    code(f"%%writefile /kaggle/working/submission/{rel}\n" + (sub / rel).read_text())
+    code(f"%%writefile /kaggle/working/submission/{rel}\n" + ((ROOT / SYS_PROMPT_PATH) if rel == "prompts/system.md" else (sub / rel)).read_text())
 
 # Fixed-pipeline variant (CONDITION == 'pipeline'); written always, used only by that arm.
 var = ROOT / 'variants' / 'pipeline'
