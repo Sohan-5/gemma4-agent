@@ -4654,3 +4654,87 @@ gate, a two-field block must count as header-only, prose using the same words mu
 and 129 real baseline traces must still yield zero. The file is deliberately pure ASCII, because
 it is read on Windows and on Kaggle and a literal bullet character would be one encoding
 mismatch away from changing what the gate counts.
+
+## 80. We are a single-file agent, the wall is mostly scope, and FINDINGS 78's ceiling claim is wrong. 0 quota-h.
+
+Tested the 79b lever's mechanism against the gold patches before spending 4.5 quota-h on it,
+using `reference/tasks.jsonl`, which carries `problem_statement` and `patch` for all 129 tasks.
+No GPU. `kaggle/audit_literals.py` is committed with this section.
+
+**Result 1: the agent resolves single-file tasks and fails multi-file ones.**
+
+| band | gold files (mean) | gold hunks (mean) | needs >1 file |
+|---|---|---|---|
+| resolved | 1.15 | 1.85 | **1 of 13 (8%)** |
+| right_place_wrong_patch | **2.83** | **7.61** | **27 of 71 (38%)** |
+| wrong_place | 1.41 | 2.85 | 7 of 34 (21%) |
+| no_patch | 1.27 | 3.09 | 3 of 11 (27%) |
+
+**12 of our 13 resolved tasks have a single-file gold patch.** FINDINGS 77 measured the agent
+making 1.8 successful edits per task in both bands; the wall demands 7.61 hunks across 2.83
+files. The failure is not that the agent writes the wrong words in the right place. On 38% of
+wall tasks it writes a defensible edit in one file when the fix needed several.
+
+91 of the 129 tasks have single-file gold patches. **So the honest denominator for this
+architecture is 91, not 129, and our rate on the reachable set is 13 of 91 = 14%.**
+
+**Result 2: the wall by reachable scope.**
+
+| gold-patch scope | wall tasks | |
+|---|---|---|
+| 1 file | 44 (62%) | genuine wrong-content-in-one-place |
+| 2-3 files, <= 6 hunks | **10 (14%)** | plausibly reachable multi-site |
+| 2-3 files, > 6 hunks | 5 (7%) | doubtful |
+| 4-6 files | 2 (3%) | doubtful |
+| 7+ files | **10 (14%)** | not reachable in 6 minutes |
+
+The largest are `rich_3930` at 26 files, `fastapi_14609` at 20 files and 92 hunks,
+`fastapi_13786` at 11 files. No prompt produces a 92-hunk patch inside this budget. Those ten
+tasks are not lost to a scaffolding defect; they are outside what a 6-minute E4B run can do.
+
+**Result 3: the literal-fidelity mechanism is bounded at about 7 tasks, and most of it already
+works.** Of the 71 wall tasks, only **20** have a gold patch that introduces a literal the issue
+itself supplies - an exact message, an exception class, a parameter name. Of those 20 the agent
+**already wrote every required literal in 13 (65%)**, wrote some in 5 and none in 2. And the two
+it missed entirely needed literals my extractor rendered as `function`, `request` and `mode`,
+which are generic words rather than identity-bearing strings. Among the 13 resolved tasks, **zero**
+required an issue-supplied literal, so literal fidelity is not what distinguishes the tasks we win.
+
+**So the headline sentence in FINDINGS 78 and 79b is retracted.** Both say the specification
+lever is worth running because "71 tasks are one correct edit away" and its ceiling is "the only
+large one left". That is not true. 44 of the 71 are one *file* away, but the mechanism the arm
+actually supplies reaches at most about 7 of them, and 65% of even that subset is already being
+done correctly. The ceiling argument was built on the size of the band rather than on the size of
+the part the intervention could touch, which is the same error as quoting a noise floor from two
+points: a number that sounds like evidence and was never checked.
+
+**Result 4, and the one actionable thing here: our own prompt instructs the behaviour that
+fails.** `submission/prompts/system.md` step 5 ends "Most fixes touch one file", and the step
+opens "Make the smallest change that fixes the issue". Both are true of 91 tasks and false of the
+38 where the gold patch spans several files - including 27 of the 71 in the wall band. This is not
+a hypothesis about the model; it is a line in our prompt that contradicts the gold patch on 38
+tasks, and it was written when "128 of 129 modify existing files, median patch touches 1 file"
+was read as "the fix is one file" rather than "the fix is one file in 70% of cases".
+
+**Revised, honest target for any content arm.** About 10 reachable multi-site tasks plus about 7
+literal-fidelity tasks, overlapping, so an upper bound near 17 and a realistic figure well below
+it. The detection floor is a net gain of 8 to 12 tasks (FINDINGS 73, 74). **A content arm is now
+at the edge of detectability rather than comfortably above it**, and that is the best remaining
+case, not an encouraging one.
+
+**Design consequence, stated before the arm runs.** 79b's prompt bundles three mechanisms:
+literal fidelity (worth ~7), cause-not-symptom (unmeasurable from patches), and sibling
+registration points (which points at the multi-site band: 35% of wall gold patches touch an
+import, `__all__` or registration line against 23% of resolved). Adding an explicit scope rule -
+count the sites the fix needs before editing, and apply the same change to every parallel variant
+- and softening "Most fixes touch one file" would roughly double the arm's addressable set. The
+cost is attribution: a win could not be assigned to one of four changes. With at most two arms of
+budget left and a floor of 8 to 12 tasks, maximising the chance of clearing the floor is worth
+more than knowing which part did it, and a null on the bundle is informative about all four.
+Recorded as a deliberate trade, not an oversight.
+
+**The regression risk is real and goes the other way.** 12 of our 13 wins are single-file, and 44
+of the 71 wall tasks are single-file. Telling the agent to edit more sites can only help the 27
+multi-site wall tasks while putting the 13 we already win at risk. That is why this needs the
+paired n=129 design and why `d_same` from 79a has to be known first: if identical configs already
+flip 8 tasks, a bundle that gains 10 and loses 6 is indistinguishable from doing nothing.
