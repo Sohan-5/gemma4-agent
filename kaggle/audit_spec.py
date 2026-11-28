@@ -21,7 +21,10 @@ import os
 import re
 import sys
 
-FIELDS = ('TARGET', 'EXCEPTION', 'MESSAGE', 'RETURNS', 'TRIGGER', 'EDGES')
+# SITES is the seventh field, added for the specscope bundle (FINDINGS 81). The six-field spec
+# variant can still reach FULL_MIN, so one detector serves both arms.
+FIELDS = ('TARGET', 'EXCEPTION', 'MESSAGE', 'RETURNS', 'TRIGGER', 'EDGES', 'SITES')
+FULL_MIN = len(FIELDS) - 1   # allow the model to drop one field and still count as a block
 
 # A line may be indented, bulleted and/or bolded before the token. The bullet alternative is
 # not cosmetic: the first version of this file omitted it, and the positive control below
@@ -79,15 +82,16 @@ def main(argv):
         if not n:
             print('%s: no traces' % run)
             continue
-        full = [r for r in rows if r[1] and r[2] >= 5]
-        header_only = [r for r in rows if r[1] and r[2] < 5]
+        full = [r for r in rows if r[1] and r[2] >= FULL_MIN]
+        header_only = [r for r in rows if r[1] and r[2] < FULL_MIN]
         none = [r for r in rows if not r[1]]
         first_step = [r[3] for r in full if r[3] is not None]
 
         print('=== %s ===' % run)
         print('  traces                          : %d' % n)
-        print('  SPEC block, >=5 of 6 fields     : %d  (%.0f%%)' % (len(full), 100.0 * len(full) / n))
-        print('  SPEC header but <5 fields       : %d' % len(header_only))
+        print('  SPEC block, >=%d of %d fields     : %d  (%.0f%%)'
+              % (FULL_MIN, len(FIELDS), len(full), 100.0 * len(full) / n))
+        print('  SPEC header but <%d fields       : %d' % (FULL_MIN, len(header_only)))
         print('  no SPEC block at all            : %d' % len(none))
         if first_step:
             print('  median agent step of the block  : %d (0 = before any tool call)'

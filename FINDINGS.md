@@ -4738,3 +4738,74 @@ of the 71 wall tasks are single-file. Telling the agent to edit more sites can o
 multi-site wall tasks while putting the 13 we already win at risk. That is why this needs the
 paired n=129 design and why `d_same` from 79a has to be known first: if identical configs already
 flip 8 tasks, a bundle that gains 10 and loses 6 is indistinguishable from doing nothing.
+
+## 81. Pre-registered, superseding 79b: the specscope bundle (written before it runs)
+
+User decision, Nov 28: bundle the scope mechanism FINDINGS 80 measured with the specification
+framing, accepting that a win cannot be attributed to one part. 79b's pure spec arm is withdrawn;
+its prompt (14b3d1) stays in the tree for provenance and is not the arm.
+
+**The prompt: `variants/specscope/prompts/system.md`, hash c953d9, +3,197 bytes over cb9506.**
+Built by script from 14b3d1 with four counted anchors on top of that file's three, so all seven
+deltas are auditable and a silent miss is impossible:
+
+1. `SITES` becomes a seventh SPEC field: how many places must change - one function, or also a
+   sibling list, or a set of parallel files.
+2. **"Most fixes touch one file" is removed.** FINDINGS 80 measured it wrong on 38 of 129 tasks,
+   27 of them in the wall band. It is replaced by COVER EVERY SITE: one file is the usual answer
+   and not the rule, act on SITES, and after changing a name run
+   `grep -rn "<the name>" --include=*.py .` and change every hit that is an `__all__` entry, an
+   option, choice or dispatch table, an import or re-export, or a parallel variant of the same
+   documentation example (`tutorial001.py`, `tutorial001_an.py`, `tutorial001_py39.py`).
+3. Minimality becomes per site: "the smallest change that fixes the issue, **at every place it
+   has to change**".
+4. The call budget acknowledges the extra edits: if SITES names several places, make the first
+   edit by call 30 and keep going, because finishing four of five sites scores nothing.
+
+Verified before either arm runs, in all three builder states: `None` ships and names cb9506,
+`'spec'` ships and names 14b3d1, `'specscope'` ships and names c953d9.
+
+**Two mechanisms, so two manipulation checks - and they cannot both be checked at n=8.**
+
+*Mechanism A, the SPEC block.* Checked at n=8 by `kaggle/audit_spec.py`, now seven fields with
+the gate derived from the field list: a block counts with at least 6 of 7 fields, and the block
+must appear in at least 7 of 8 tasks. 0-2 of 8 closes the lever.
+
+*Mechanism B, scope coverage.* **It cannot be checked on the standard 8-task probe, because 7 of
+those 8 tasks have single-file gold patches.** Measured on the probe subset: the baseline edits
+1.12 distinct files per task where the gold needs 1.75, and the only multi-file task in the eight
+is `httpx_3672`. A probe that cannot exercise a mechanism cannot gate it, so mechanism B is
+checked on the n=129 arm itself, read before any resolve number, where 38 tasks have multi-file
+gold patches.
+
+**The comparator for mechanism B is measured, not chosen** (FINDINGS 51a: an 8-task probe's
+comparator must be the same tasks, and a threshold picked by taste has cost this project three
+kernels). From v31, the shipped config at n=129:
+
+| statistic | v31 (cb9506) |
+|---|---|
+| distinct files edited per task, all 129 | mean 1.10, median 1, max 3 |
+| on the 91 single-file-gold tasks | mean 1.04 |
+| on the 38 multi-file-gold tasks | **mean 1.24** |
+| agent edited > 1 file at all | 11 of 129 (9%) |
+| of multi-file-gold tasks, agent edited > 1 file | **7 of 38 (18%)** |
+
+**And the 79a replicate supplies the noise band for this statistic too.** That was not the reason
+for running it first, but it is a second one: the replicate is the same config at n=129, so it
+gives a second measurement of "of multi-file-gold tasks, how many got more than one file edited".
+The bundle's mechanism B counts as present only if its figure sits outside the band those two
+same-config runs span. Fixed now: if the replicate's figure is r and v31's is 7 of 38, the
+bundle must exceed max(7, r) by at least the gap |7 - r|, and if that gap is 0 the bundle must
+reach at least 12 of 38. No threshold here was chosen by feel.
+
+**What this arm is expected to do.** Addressable set from FINDINGS 80: about 10 reachable
+multi-site tasks plus about 7 literal-fidelity tasks, overlapping, against a detection floor of a
+net 8 to 12. It sits at the edge. The regression risk is in the other direction and is real: 12
+of 13 current wins are single-file, and an instruction to cover more sites can only help 27 tasks
+while putting those 13 at risk. If 79a shows `d_same >= 8` this arm does not run at all, per the
+rule written in 79a before any of this was measured.
+
+**Order, unchanged:** replicate (~4 h) -> pipeline (~4.14 h) -> specscope probe at n=8 (~0.5 h)
+-> specscope arm at n=129 (~4 h) if the probe passes and 79a has not voided it. About 12.6 of the
+fresh 30 h. `submission/` stays at cb9506 and remains the Dec 2 pick unless a rule written in
+advance says otherwise.

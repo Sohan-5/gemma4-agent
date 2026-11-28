@@ -30,6 +30,7 @@ SPEC:
   RETURNS: the merged settings dict
   TRIGGER: Session().request with a proxy env var set
   EDGES: None, empty string, trailing slash
+  SITES: one function
 
 Now let me find the file."""
 
@@ -40,6 +41,7 @@ BOLD = """**SPEC:**
 - **RETURNS:** -
 - **TRIGGER:** add_row with fewer cells than columns
 - **EDGES:** empty row, None cells
+- **SITES:** one method and its __all__ entry
 """
 
 INDENTED = """Thinking about the issue first.
@@ -51,6 +53,7 @@ INDENTED = """Thinking about the issue first.
      RETURNS: a FieldInfo with media_type multipart/form-data
      TRIGGER: File declared after Form
      EDGES: defaults, Annotated form
+     SITES: four parallel docs_src variants
 """
 
 NUMBERED = """SPEC:
@@ -60,6 +63,7 @@ NUMBERED = """SPEC:
 4. RETURNS: an absolute URL
 5. TRIGGER: redirect with a relative Location header
 6. EDGES: empty path, query preserved
+7. SITES: one method
 """
 
 PARTIAL = """SPEC:
@@ -73,10 +77,10 @@ There is no spec block here, only prose that happens to use those words.
 
 # name -> (text, expect_header, expect_at_least_n_fields)
 CASES = {
-    'plain': (PLAIN, True, 6),
-    'bold_markdown': (BOLD, True, 6),
-    'indented': (INDENTED, True, 6),
-    'numbered': (NUMBERED, True, 6),
+    'plain': (PLAIN, True, 7),
+    'bold_markdown': (BOLD, True, 7),
+    'indented': (INDENTED, True, 7),
+    'numbered': (NUMBERED, True, 7),
     'partial': (PARTIAL, True, 2),
     'prose_only': (PROSE, False, 0),
 }
@@ -106,9 +110,11 @@ def main():
 
     # The gate must count only blocks with >= 5 of 6 fields: 4 of these 6 cases qualify.
     full = sum(1 for n, (t, _, _) in CASES.items()
-               if audit_spec.score(trace_for(t))[0] and audit_spec.score(trace_for(t))[1] >= 5)
+               if audit_spec.score(trace_for(t))[0]
+               and audit_spec.score(trace_for(t))[1] >= audit_spec.FULL_MIN)
     print()
-    print('cases counting toward the gate (header and >=5 fields): %d, expected 4' % full)
+    print('cases counting toward the gate (header and >=%d of %d fields): %d, expected 4'
+          % (audit_spec.FULL_MIN, len(audit_spec.FIELDS), full))
     if full != 4:
         failures.append('gate-count')
 
@@ -122,10 +128,13 @@ def main():
             audit_spec.main([base])
         out = buf.getvalue()
         line = [l for l in out.splitlines() if 'no SPEC block at all' in l]
-        hits = [l for l in out.splitlines() if '>=5 of 6 fields' in l]
+        hits = [l for l in out.splitlines() if 'SPEC block, >=' in l]
         print('negative control runs/v31: %s | %s' % (hits[0].strip() if hits else '?',
                                                       line[0].strip() if line else '?'))
-        if hits and not hits[0].strip().endswith('0  (0%)'):
+        if not hits:
+            print('  negative control line not found: the audit output format changed')
+            failures.append('negative-control-missing')
+        elif not hits[0].strip().endswith('0  (0%)'):
             failures.append('negative-control')
     else:
         print('negative control skipped: runs/v31/traces not present')

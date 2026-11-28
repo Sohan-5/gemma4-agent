@@ -21,7 +21,9 @@ CONDITION = 'full'       # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline
 # as the Dec 2 pick. Earlier prompt arms edited submission/prompts/system.md in place and relied
 # on a revert afterwards (03bfe87); that works until a revert is forgotten, and the shipped
 # prompt is the one thing here that cannot afford that. None = ship cb9506.
-PROMPT_VARIANT = None    # None | 'spec' (variants/spec/prompts/system.md, FINDINGS 79)
+PROMPT_VARIANT = None    # None | 'spec' (14b3d1, FINDINGS 79b) | 'specscope' (c953d9, the
+                         # FINDINGS 81 bundle that supersedes it). Each reads
+                         # variants/<name>/prompts/system.md.
 
 SYS_PROMPT_PATH = ('variants/%s/prompts/system.md' % PROMPT_VARIANT if PROMPT_VARIANT
                    else 'submission/prompts/system.md')
@@ -130,7 +132,7 @@ GEN_BUDGET = 'base'      # 'base' = thinking_budget 1024, max_output_tokens 4096
 # with different prompts share a results directory, and v25 and a v21 repeat would both be
 # 'e4b_full_n129_r1' (FINDINGS 41).
 PROMPT_HASH = '""" + PROMPT_HASH_LITERAL + """'
-RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{"_spec" if PROMPT_VARIANT == "spec" else ""}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}{f"_fp{FREQ_PENALTY}" if FREQ_PENALTY else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
+RUN_NAME   = f'{MODEL_NAME.split("-")[2]}_{CONDITION}{("_" + PROMPT_VARIANT) if PROMPT_VARIANT else ""}{"_lora" if USE_ADAPTER else ""}{"_norepro" if NO_REPRO else ""}{"_el" if EDIT_LINES else ""}{"_gw" if GEN_BUDGET == "wide" else ""}{f"_fp{FREQ_PENALTY}" if FREQ_PENALTY else ""}_n{N_TASKS}_r{REPEAT}_p{PROMPT_HASH}'
 print(RUN_NAME)""")
 
 md("## 2. Write the submission files\nEdit the prompt or budgets here, then re-run. The same folder is zipped at the end, ready to submit.")
