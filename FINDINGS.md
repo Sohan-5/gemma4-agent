@@ -4816,3 +4816,84 @@ rule written in 79a before any of this was measured.
 -> specscope arm at n=129 (~4 h) if the probe passes and 79a has not voided it. About 12.6 of the
 fresh 30 h. `submission/` stays at cb9506 and remains the Dec 2 pick unless a rule written in
 advance says otherwise.
+
+### 82. The 79a replicate is VOID as a noise control: run 2 was throttled, not unlucky (~4 quota-h, spent)
+
+**The pre-registered number first, as 79a required. `d_same = 9`, exact McNemar p = 0.0391.**
+Paired on all 129 tasks: 13 resolved in v31, 6 in v33, 5 in both, 8 only in v31, 1 only in v33.
+The rule written in 79a before any data fires on `d_same >= 8`, and by its letter every config
+comparison in this document loses its basis.
+
+**I am not reporting that as the conclusion, and the reason is not that I dislike it.** The 79a
+rule presupposes two runs that differ *only* by sampling randomness. These two differ by
+execution, and the evidence for that is independent of the outcome column - it is timing and
+tool-call counts, which can be read without looking at `resolved` at all.
+
+| run | resolved | no patch | mean s | median s | tasks >=290s | mean tool calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| v21 | 10 | 13 | 109 | 87 | 8 | 12.5 |
+| v25 | 13 | 9 | 120 | 99 | 9 | 12.8 |
+| v26 | 10 | 9 | 115 | 102 | 5 | 13.3 |
+| v31 | 13 | 11 | 109 | 92 | 6 | 12.1 |
+| **v33 (this run)** | **6** | **41** | **179** | **127** | **39** | **9.1** |
+
+v33 is outside the range of all four prior n=129 runs on every execution metric. The agent took
+64% longer per task while making 25% *fewer* tool calls, and 41 tasks ended with no patch at all
+against a prior range of 9-13.
+
+**The decisive detail is in the 8 tasks that flipped.** Five of them made **zero** tool calls
+while burning 367-368 seconds; in v31 those same tasks finished in 32, 67, 122 and 58 seconds
+with 6 to 17 calls.
+
+| task | band v31 | band v33 | s (v31 -> v33) | calls (v31 -> v33) |
+| --- | --- | --- | --- | --- |
+| fastapi_14786 | resolved | no_patch | 32 -> 368 | 6 -> 0 |
+| fastapi_14794 | resolved | no_patch | 67 -> 368 | 9 -> 0 |
+| fastapi_14851 | resolved | no_patch | 122 -> 367 | 17 -> 0 |
+| fastapi_9425 | resolved | no_patch | 58 -> 367 | 10 -> 0 |
+
+Sampling randomness at `temperature: 0.2` does not make an agent emit zero tool calls in six
+minutes on a task it solved in thirty-two seconds. That is an agent not getting a reply.
+
+**Cause, and what it is not.** The harness logged 68 `agent timed out` warnings (54 fastapi,
+14 rich) and **zero** exceptions - nothing crashed, no OOM, no engine death, no connection
+error. The 41 empty-patch tasks cluster hard at median 367 s, max 369 s, against the as-run
+`max_time_minutes: 6` (360 s plus overhead). So the agents were cut off by the time budget.
+The budget did not change: the as-run `eval_config.yaml` is byte-identical to the repo's, and
+v31 ran under the same 6-minute cap with only 6 tasks reaching it. Our configuration is
+exonerated; the generation was simply slower, which is GPU contention or a slower allocation on
+Kaggle's side and is not something we control.
+
+**Identity was confirmed five ways before any number was computed**, per the 25/42 seam rule:
+the run emitted its own name `e4b_full_n129_r2_pcb9506` into the log rather than only the
+filename, the model line reads `gemma-4-e4b-it-qat-w4a16-ct`, the as-run `system.md` hashes to
+**cb9506**, the cb9506-only phrase "Most fixes touch one file" appears exactly once while both
+specscope markers (`SPEC:`, `COVER EVERY SITE`) appear zero times, and the CSV has 129 rows.
+
+**What this costs and what it buys.**
+
+- `d_same` **is still unknown.** The question 79a was built to answer is unanswered. We may not
+  conclude that config comparisons carry signal, and we may not conclude that they do not.
+  FINDINGS 74's `d_cross = 8` is neither vindicated nor refuted.
+- **No remaining arm is interpretable under these conditions.** This is the load-bearing
+  consequence. Had the pipeline arm or the specscope arm run today, it would have come back with
+  a depressed resolve count that looked exactly like a prompt that hurt, and we would have had no
+  way to tell that from a slow GPU. The pipeline and specscope arms must not be launched blind.
+- **A throughput canary is now required before any arm is trusted.** The cheap version needs no
+  extra quota: record the median seconds and mean tool calls of the first 8 tasks and compare
+  against the 109-120 s / 12.1-13.3 calls band established by the four healthy runs above. A run
+  that opens outside that band is measuring Kaggle's hardware, not our change.
+- **The Dec 2 pick is unchanged: cb9506.** Not because this run endorsed it - the run cannot
+  endorse anything - but because nothing has displaced it and we now have strictly less basis
+  for switching than before.
+
+**Methodological note, recorded against myself.** Pre-registration fixes the analysis; it cannot
+certify that the data are valid. A throttled run is a failed experiment, not a noisy one, and the
+honest move is to say the control is void rather than either to obey a rule whose precondition
+failed or to quietly re-tune the rule. The guard that makes this defensible is that every piece
+of invalidating evidence here is outcome-independent: seconds, tool calls, timeout warnings and
+empty patches, none of which is the resolve column.
+
+**Doc staleness found in passing:** CLAUDE.md's "What is built so far" still says
+`eval_config.yaml` is "5 min, 45 tool calls"; the as-run file has been 6 min / 60 calls / 75
+turns since v5. Corrected there.

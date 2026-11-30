@@ -188,7 +188,8 @@ Set aside: the user also looked at the "Name That LLM" Kaggle competition (18-wa
 A complete E4B submission and an experiment notebook exist. **Neither has run on Kaggle yet**, so the first job is a 4-task smoke test. Read the files in `submission/` for exact contents.
 
 - **`agent.yaml`**: model `gemma-4-e4b-it-qat-w4a16-ct`; skill `skills/locate`; tools `run_command`, `read_file`, `edit_file`, `write_file`, `get_code_neighbors`, `get_status`, `submit_patch`. `search_similar_code` is dropped (broken embeddings), `get_code_subgraph` is dropped (rarely useful), and `get_code_neighbors` is kept because the bug is sometimes one call away.
-- **`eval_config.yaml`**: 5 min, 45 tool calls, 60 turns, 90 s command timeout. 12 hours for about 120 tasks is about 6 minutes each; a tight tool-call cap stops small-model loops.
+- **`eval_config.yaml`**: 6 min, 60 tool calls, 75 turns, 90 s command timeout (raised from
+  5 min / 45 calls at v5; the stale figures were corrected Nov 29, FINDINGS 82). 12 hours for about 120 tasks is about 6 minutes each; a tight tool-call cap stops small-model loops.
 - **`configs/sampling.yaml`**: temperature 0.2, top_p 0.95, max_output_tokens 4096, thinking_budget 1024, include_thoughts true.
 - **`prompts/system.md`**: a 6-step recipe (FIND with locate, READ the line range, CHECK THE TESTS, EDIT minimally, VERIFY with targeted pytest, SUBMIT always). Rules: no test or config edits, no pip, scratch in /tmp, no repeated commands, an edit by 25 tool calls, submit by 40.
 - **`skills/locate/`** (`SKILL.md` + `scripts/locate.py`, standard library only):
