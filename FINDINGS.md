@@ -4629,6 +4629,13 @@ under 20, where the approximation is poor). `--same` applies the 79a rule and pr
 Validated against a result already in this document: on v31 against v25 it reproduces FINDINGS
 74 exactly - 13 and 13 resolved, 9 both, 4 and 4, **d = 8, p = 1.0000**.
 
+Both halves of that validation are needed, and only one of them existed until Nov 29. A script
+that always printed d = 0 would also reproduce zero false positives, which is the exact trap
+section 79b's detector fell into. So the degenerate control was run too: v31 against *itself*
+gives 13 and 13 resolved, 13 both, **d = 0, p = 1.0000**. The instrument therefore fires on
+real discordance and returns zero where zero is the truth. `d_same` from this replicate is a
+reading, not an artifact of the comparator.
+
 **`kaggle/audit_spec.py`** decides the 79b gate: how many probe tasks contain the SPEC block.
 It reads no outcome column, so the gate cannot be influenced by knowing the result.
 
