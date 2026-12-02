@@ -4954,3 +4954,56 @@ draws of one config: one three-times-replicated single agent, one high-upside pi
 pipeline is a different submission artifact, so the usual objection is that it has never been
 scored - but v32 showed the harness compiles and runs it with zero errors, which removes the
 failure mode that would make a wasted pick likely rather than merely possible.
+
+## 84. The fixed pipeline is PRESENT and does not help: 12 of 129 (FINDINGS 83 resolved)
+
+Run `runs/v34/`, kernel v34, `e4b_pipeline_n129_r1_p94be3f`, prompts 94be3f, n=129, COMPLETE.
+Read in the order pre-registered in 83: identity, validity, mechanism, outcome.
+
+**Identity** (five checks, before any number): the run emitted its own name `e4b_pipeline_n129_r1_p94be3f`
+into stdout; 129 rows; `model` = `gemma-4-e4b-it-qat-w4a16-ct` on all 129; `condition` = `pipeline`
+on all 129; as-run find+fix+check prompts hash to 94be3f, the hash verified before the push.
+
+**Validity: PASS.** `canary.py`, which cannot read `resolved`. 3 of 129 tasks at/over 350 s (2%)
+against v33's 36 (28%). On v32's own 8 tasks the median moved 104 -> 116 s, far under the 208 s
+void line, and 0 of 8 reached the wall (void at 3). FINDINGS 82's throttle did not recur. The arm
+measures our change, not Kaggle's hardware.
+
+**Mechanism: PASS.** `audit_pipeline.py`. All three stages engaged on 129 of 129 tasks. The finder
+called `edit_file`/`write_file` ZERO times across 699 tool calls. The checker called `submit_patch`
+on 129 of 129. Stage totals: finder 977 steps/699 calls, fixer 611/322, checker 1007/692.
+
+This is the headline that is not about score. Every behavioural lever before this one died at the
+compliance wall (55): a rule in E4B's system prompt did not become behaviour. The pipeline is the
+first intervention that held, because it does not ask - the finder has no edit tool. Compliance by
+construction works, at n=129, on the first try. That result stands whatever the score says.
+
+**Outcome: 12 of 129 resolved (9.3%).** Pre-registered band 10-18 = noise. Paired against v31
+(13 resolved): both 7, v31-only 6, pipeline-only 5, d = 11, exact McNemar **p = 1.0000**. Dead even.
+Against every healthy single-agent n=129 run - 14, 10, 13, 10, 13 - the pipeline's 12 sits inside
+the spread, not above it.
+
+**Where it goes wrong, and this is the useful part.** Conversion once the right file is found is
+*unharmed*: resolved/touched_gold is 17% (12/72), tied with the best single-agent run. What the
+pipeline loses is upstream of that.
+
+| run            | resolved | touched_gold | empty patch |
+|----------------|----------|--------------|-------------|
+| single (best)  | 14       | 82           | 14          |
+| single (range) | 10-14    | 71-90        | 9-14        |
+| **pipeline**   | **12**   | **72**       | **28**      |
+
+28 tasks produced no patch at all, double the worst healthy single-agent run, while touching the
+gold file on 72, the low end of the range. Three stages share one 360 s / 60-call budget, so the
+handoff spends on re-reading what the previous stage already read (finder 353 `read_file`, fixer
+another 129, checker 56) and some tasks run out before the fixer gets anywhere. The architecture
+is not wrong; it is unaffordable at this budget.
+
+**Decision.** Per 83, 10-18 ships cb9506 alone and leaves the lever UNRESOLVED, not closed. The
+Dec 2 picks stay two byte-identical cb9506 draws. Do not read "pipeline failed" from this - read
+"a pipeline that pays for itself needs either a larger budget or stage-to-stage context passing so
+the fixer does not re-read the finder's files". That is the next arm, not this one.
+
+**What 84 does NOT establish.** `d_same` is still unknown (82 voided the replicate), so a 1-task
+difference has no measured noise floor to be judged against. It does not need one: 1 task with
+p = 1.0000 is indistinguishable from zero under any floor.
