@@ -4897,3 +4897,60 @@ empty patches, none of which is the resolve column.
 **Doc staleness found in passing:** CLAUDE.md's "What is built so far" still says
 `eval_config.yaml` is "5 min, 45 tool calls"; the as-run file has been 6 min / 60 calls / 75
 turns since v5. Corrected there.
+
+### 83. Pre-registration: the pipeline arm at n=129, the last arm before Dec 2 (~4.1 quota-h)
+
+Written Dec 1, **before the run**, with the deadline on Dec 2. The user authorised one GPU arm
+that can finish by tomorrow. The pipeline is chosen over the specscope bundle and over a second
+replicate on the standing rule to rank arms by score payoff: it is lever 1 in CLAUDE.md, the
+largest untested one, and the only arm whose mechanism is already verified by construction
+(FINDINGS 75: finder called `edit_file` zero times, checker called `submit_patch` 8 of 8, zero
+harness errors). The specscope bundle needs a probe first and targets about 10 reachable tasks
+(FINDINGS 80). A second replicate has no score payoff at all.
+
+Run name `e4b_pipeline_n129_r1_p94be3f`. Prompt hash **94be3f**, byte-identical to v32, which is
+what makes v32 a legitimate paired baseline rather than a loose reference.
+
+**The canary, and why FINDINGS 82's band must NOT be used here.** The 109-120 s / 12.1-13.3-call
+band in 82 comes from single-agent runs. The pipeline runs three stages per task and therefore
+has a different timing profile by design; judging it against the single-agent band would flag a
+healthy pipeline run as throttled. The comparator is v32, on **the same 8 tasks** (FINDINGS 51a:
+an 8-task probe's comparator must be those same 8 tasks, never a full-set statistic).
+
+v32 on those 8: mean 115 s, median 104 s, max 191 s, mean 15.9 calls, **0 tasks at or above
+350 s**. The 8 are fastapi_11194, fastapi_11355, httpx_3672, requests_6589, requests_6592,
+rich_2725, rich_2943, rich_3006.
+
+Pre-registered validity gate, read before any outcome:
+
+- **VOID** if 3 or more of those same 8 tasks reach >= 350 s (the 360 s wall plus overhead).
+  v32 had 0; a v33-style throttle at 30% of tasks would put about 2.4 of 8 there.
+- **VOID** if the median seconds across those 8 exceeds 208 s, twice v32's 104 s.
+- A void run is treated exactly as v33 was: it measures Kaggle's hardware, not our change, and
+  the Dec 2 pick stays cb9506.
+- Secondary, and labelled an **estimate** because no pipeline n=129 baseline exists: if more
+  than 20% of all 129 tasks reach >= 350 s, treat the run as throttled. Healthy single-agent
+  runs sat at 4-7%; v33 sat at 30%.
+
+**Manipulation check, read before resolves**, per the order used throughout: all three stages
+must appear on all 129 tasks, the finder must call `edit_file` zero times, and the checker must
+call `submit_patch`. If stage separation has broken at n=129 the arm is not the pipeline and the
+outcome means nothing.
+
+**Outcome rule, fixed now because `d_same` is still unknown (FINDINGS 82).** The comparator is
+v31, cb9506 single-agent, 13 of 129 resolved. Since the same-config noise floor was never
+measured, only a large difference can signify, and the paired power table in this document puts
+that at a net gain of roughly 8 to 12 tasks.
+
+| resolved at n=129 | reading | action |
+| --- | --- | --- |
+| >= 21 | credible improvement, outside any plausible noise floor | submit the pipeline as ONE final pick, keeping the best cb9506 draw as the other |
+| 19-20 | borderline; report as borderline | do NOT displace cb9506 |
+| 10-18 | indistinguishable from noise | ship cb9506 only; the lever is unresolved, not closed |
+| <= 9 | pipeline is worse | close the lever |
+
+**Why >= 21 submits rather than replaces.** The two final picks become a hedge instead of two
+draws of one config: one three-times-replicated single agent, one high-upside pipeline. The
+pipeline is a different submission artifact, so the usual objection is that it has never been
+scored - but v32 showed the harness compiles and runs it with zero errors, which removes the
+failure mode that would make a wasted pick likely rather than merely possible.
