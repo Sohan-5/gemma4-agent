@@ -15,7 +15,7 @@ import hashlib as _bh
 # never reading system.md at all - the FINDINGS 42 defect again, an identifier that
 # misidentifies. CONDITION therefore lives here, in the builder, and is injected into the
 # settings cell the same way the hash is.
-CONDITION = 'full'       # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline'
+CONDITION = 'pipeline'   # 'full' | 'no_skill' | 'no_graph' | 'bare' | 'pipeline'
 
 # Swap the single-agent system prompt WITHOUT touching submission/, which must stay at cb9506
 # as the Dec 2 pick. Earlier prompt arms edited submission/prompts/system.md in place and relied
@@ -57,7 +57,7 @@ CONDITION  = '""" + CONDITION + """'      # set in build_nb.py, so the prompt ha
 PROMPT_VARIANT = """ + repr(PROMPT_VARIANT) + """   # set in build_nb.py; None ships cb9506
 N_TASKS    = 129      # 4 for a smoke test, 32 for a real experiment, 129 for everything
 CONCURRENCY = 2          # tasks run at the same time; set to 1 if you see errors
-REPEAT     = 2           # bump to re-run an identical config and measure run-to-run noise.
+REPEAT     = 1           # bump to re-run an identical config and measure run-to-run noise.
                          # LABEL ONLY: it appears in RUN_NAME and nowhere else, so it does not
                          # re-run anything. r2 = the FINDINGS 79 replicate of v31.
 USE_ADAPTER = False     # attach adapters/main_lora and declare `adapter: main_lora` on each LlmAgent
