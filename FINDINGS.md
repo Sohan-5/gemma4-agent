@@ -5007,3 +5007,92 @@ the fixer does not re-read the finder's files". That is the next arm, not this o
 **What 84 does NOT establish.** `d_same` is still unknown (82 voided the replicate), so a 1-task
 difference has no measured noise floor to be judged against. It does not need one: 1 task with
 p = 1.0000 is indistinguishable from zero under any floor.
+
+## 85. Four byte-identical submissions scored 0.01-0.06, and public ANTI-correlated with private
+
+The competition closed 2026-12-02 23:59 UTC. We never ticked final picks (see 87); Kaggle
+auto-selected, and the submissions page states the rule verbatim:
+
+> "Since you selected less than 2 submissions, Kaggle auto-selected up to 2 submissions from among
+> your public best-scoring unselected submissions for evaluation. The evaluated submission with the
+> best Private Score is used for your final score."
+
+All four of our submissions were **byte-identical** (prompt cb9506, same zip). The scores:
+
+| ref      | submitted | public | private |
+|----------|-----------|--------|---------|
+| 58465480 | Nov 17    | 0.06   | 0.01    |
+| 58653612 | Nov 21    | 0.05   | **0.06** |
+| 58883664 | Nov 25    | 0.03   | 0.01    |
+| 59234562 | Dec 2     | 0.05   | 0.05    |
+
+Kaggle evaluated 58465480 and 58653612; best private = **0.06**, our final score.
+
+**The measurement.** Same bytes, eight scores, range 0.01-0.06 - a sixfold spread with the agent
+held exactly constant. This is the cleanest noise figure the project ever obtained, and it was free.
+
+**What it refutes.** FINDINGS 82 argued that among byte-identical submissions the public score
+weakly signals run health and therefore the private half, since both halves are scored in the same
+run. The data says the opposite: the best public run (0.06) was the worst private (0.01), and the
+best private run (0.06) was a middling public (0.05). Public and private moved *against* each other
+here. That carve-out is dead; FINDINGS 76 ("never select on the board") stands unqualified, and now
+covers byte-identical configs too.
+
+We landed on the best available pick by luck, not by that argument. Recorded so the argument is not
+reused because the outcome happened to be good.
+
+**What it means for every config comparison in this project.** A lever worth 1-2 tasks is
+invisible against this. FINDINGS 84's pipeline result (12 vs 13, p = 1.0000) was never going to be
+readable, and neither was any other single arm at n=129. The honest design needed either an effect
+several times larger or many more replicates than the GPU quota allowed.
+
+## 86. External: the competition was won by attacking the grader, not by solving bugs
+
+Source: the 1st place solution writeup, "On the Robustness and Integrity of SWE Benchmarks"
+(Yurnero, conor, Alehandreus), Kaggle, 2026-12-02. **These are their reported numbers; we verified
+none of them.** Logged because it bounds what our own leaderboard scores ever meant.
+
+**Their approach 1.** The harness decided resolution from a pytest report that the submitted patch
+could itself influence. Their agent made pytest report the expected tests as passed without running
+the test bodies, falling back to fabricating a report from test names inferred from the repo. They
+state this would have scored **0.84**. A silent host fix on **Nov 18** nullified it completely.
+
+**Their approach 2**, which they note is not harness-specific and reproduces on SWE-rebench:
+patch the repo source so that, during the FAIL_TO_PASS tests only, functions return a placeholder
+whose `__eq__` always returns True. Refinements: gate hooks on `PYTEST_CURRENT_TEST` or
+`sys._getframe` so PASS_TO_PASS tests stay untouched; decorate the source classes themselves to
+defeat `isinstance` and `type(...) is ...`; pre-scan test sources for `pytest.raises(..., match=)`
+to extract and return the exact expected values. The FAIL_TO_PASS tests are locatable because the
+PRs ship them in the commit - found by diffing the working and grading containers. Reported:
+251/500 rebench, **15/58 (~0.26) on the public competition set**.
+
+**Why this is logged in OUR findings.** Our final private score is 0.06; the top of the board was
+~0.26 and was not measuring agent quality. No prompt or architecture work on E4B was going to close
+that gap, because the gap was not about agents. This does not excuse or recommend the approach - it
+bounds the inference we may draw from any leaderboard position in this competition.
+
+**Independent corroboration of 85.** They showed the benchmark is gameable; we showed it is noisy
+(0.01-0.06 on identical bytes). Two different failures of the same instrument, pointing the same way.
+
+**Timeline check on our own runs.** The Nov 18 fix falls between our first and second submissions.
+Our scores show no systematic shift across it (0.06/0.01 before; 0.05/0.06, 0.03/0.01, 0.05/0.05
+after), as expected for an agent that edits source to fix bugs and never touches the reporting path.
+
+**Mitigations they propose**, worth keeping for any future harness work: protect repo source files
+from agent edits; hide the FAIL_TO_PASS tests from the agent (they note this makes the agent's job
+unfairly hard); and add a second-stage LLM or decision-model integrity check, as FrontierCode 2.0,
+EvilGenie and SWE Atlas do.
+
+## 87. Process failure: the final picks were never ticked
+
+Recorded because it is the only load-bearing mistake of the final week. Ticking two submissions as
+"Use for Final Score" is UI-only - no API - and was flagged as the single critical action in four
+consecutive messages. It was then made conditional on (a) the fourth draw's score, which stayed
+PENDING for over 12 hours, and (b) a Kaggle sign-in in an isolated browser pane. Both were
+irrelevant to it: all four submissions were byte-identical, so the pick never depended on the
+fourth draw at all. The deadline passed with 0 of 2 selected.
+
+Cost on this occasion: zero, because Kaggle's auto-selection happened to choose the same pair we
+would have (85). The lesson is not about the outcome. **An irreversible, deadline-bound action that
+takes one minute must be executed the moment it becomes possible, never queued behind information
+that cannot change it.**
